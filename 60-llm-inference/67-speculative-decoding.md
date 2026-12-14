@@ -1,14 +1,16 @@
 # Speculative decoding — Flashcards
 Tags: #flashcards #ai-engineering #inference #speculative-decoding #llm
 Verified on: 12 November 2026 — mechanisms and limits against cited articles and documentation; performance to be measured on the target.
-<!-- summary: draft and one-pass verification, read damping conditions, lossless acceptance rule, gain according to acceptance rate, choice of k, types of drafts (small model, n-grams, EAGLE, Medusa, MTP), tree verification, when it helps or night, vLLM configuration, costs, acceptance metrics, validation of a deployment, calculation of speculation damping, causation. -->
+<!-- summary: draft and one-pass verification, why verification is cheap when decode is memory-bound, lossless acceptance rule and residual correction, acceptance as one minus total variation, expected tokens per pass, Leviathan speedup with draft cost, choice of k, acceptance rate versus mean acceptance length, draft families (small model, prompt lookup, suffix trees, lookahead, self-speculation, Medusa, EAGLE-1/2/3, MTP), tree verification, MoE and long-context effects, adaptive speculation, structured outputs, draft distillation, vLLM configuration, streaming and deployment validation. -->
 
+
+## Mechanism and guarantee
 
 What is the principle of speculative decoding? <!--anki:735b235457367c524b6a-->
 ?
-An inexpensive **draft** offers multiple tokens; the **target** evaluates these positions together, and then a verification mechanism retains an allowable prefix and produces an additional correction or token.
-Here, `a` and `b` are accepted; rejecting `c` emits correction `x` and discards `d`.
-The exact linear scheme normally produces at least one token per check, subject to shutdown. This gain does not abolish causality: the draft offers dependencies already known to the checker. The quality of the target remains the reference; the acceptance rule, not the mere presence of a second model, determines the guarantee.
+A cheap **draft** proposes several tokens; the **target** model scores all these positions in one forward pass. An acceptance rule then keeps the longest valid prefix and adds one token of the target's own: a **correction** at the first rejection, or a **bonus** token if every proposal passed.
+
+Below, `a` and `b` are accepted, `c` is rejected and replaced by the correction `x`, and `d` is discarded. Each verification therefore emits at least one token, unless generation stops. The draft only proposes: the target and the acceptance rule determine the output quality.
 
 ![Keep a and b, reject c, discard d, then emit correction x.](../assets/diagrams/ai-engineering-speculative-decoding.png)
 
@@ -18,279 +20,497 @@ The exact linear scheme normally produces at least one token per check, subject 
 
 Why does checking k tokens cost almost as much as generating one? <!--anki:643b3476537b31506257-->
 ?
-At a small batch, when reading weights dominates, checking several positions together **absorbs a weight reading**. The additional calculation can remain modest compared to this reading, which makes speculation interesting.
+At small batch, decode is **memory-bound**: each step streams all the weights from GPU memory to do very little arithmetic. Scoring k + 1 positions in the same pass reuses **one weight read** for several tokens, and the extra arithmetic stays cheap while the GPU waits on memory ([[69-roofline-prefill-decode|roofline]]).
 
-This does not imply a free verification: attention, KV, calculation and draft add work. If the GPU is already limited by the high-load calculation, this work can reduce the throughput. Measure the duration of the draft, verification, tokens accepted by pass and goodput, for the lengths and competitors actually targeted.
-
----
-
-How do I decide to accept a proposed token? <!--anki:4457756f687577352a63-->
-?
-In **greedy**, compare the choice of the target to the same validated prefix. In exact sampling, a `x` proposal drawn according to `q` is accepted with `min(1, p(x)/q(x))`, where `p` is the target distribution.
-
-Compare a uniform draw to this threshold. At the first rejected proposal, draw a correction in the distribution proportional to `max(p−q, 0)` and abandon the proposed sequence. If all are accepted, draw an additional token according to the target at the prefix completed. The distributions must match the transformations actually applied; confusing raw scores with filtered probabilities invalidates the accuracy argument.
+Verification is not free: attention over the extra positions, KV writes, the draft itself and synchronization add work. Once a large batch makes the GPU compute-bound, these positions compete with other requests and can lower throughput. Measure draft time, verification time, tokens emitted per pass and goodput at the target concurrency.
 
 ---
 
-Does Speculative Decoding degrade quality? <!--anki:47393e6c375564426d2e-->
+Why can the target model check several speculative positions without knowing the real future tokens? <!--anki:3232636563643463316334383431643862396565303838373464393862383235-->
 ?
-The exact **speculative sampling**, with correct acceptance/rejection and residual distribution, theoretically preserves the distribution of the target; in Greedy, the verification must preserve its choice.
-
-This property does not automatically cover all so-called "speculative" variants, nor does a target itself quantified against its original model. Check the algorithm and supported modes. Rounding and batch variations can also change individual outputs. Evaluate quality and performance in practice; even seed does not necessarily mean same text, despite a preserved theoretical distribution.
-
----
-
-What is the speed gain of the specific decoding? <!--anki:657749397926736d7a6f-->
-?
-In a simplified model with probability of constant conditional acceptance α and k propositions, we produce on average:
+It receives an explicit **proposed continuation** and computes conditional distributions under the causal mask, exactly as it does for a known prompt:
 ```text
-E = 1 + α + … + α^k = (1 − α^(k+1)) / (1 − α)
-α = 0.8; k = 4 → E = 3.3616 tokens per pass
+position 1: p(· | prefix)
+position 2: p(· | prefix, a)
+position 3: p(· | prefix, a, b)
 ```
-For α = 1, the limit is k + 1. The speedup also depends on the time: `E × standard_decode_time / (draft_time + verification_time + overheads)`. A good acceptance rate is not enough if the draft is too expensive. The actual dependencies and EOS limit this model; measure the gain under load.
+These rows come out of one pass; the layers still run in order. While `a` and `b` are accepted, the conditioning at position 3 is the real one. If `b` is rejected, the distribution computed after `a, b` describes a sequence that will never exist, so every later proposal is discarded. "Parallel" means scoring known hypotheses, not predicting the future independently.
 
 ---
 
-How to choose the number of tokens proposed (k) in speculative decoding? <!--anki:46282560713f4b67613d-->
+How does speculative decoding decide whether to accept a proposed token? <!--anki:4457756f687577352a63-->
 ?
-Increase **k** adds proposals but also the cost of drafting, verification and temporary cache. An early rejection makes the whole sequel useless: marginal performance decreases when long sequels are rarely accepted.
-
-Test several values at the same traffic and compare tokens useful per unit time, not just acceptance rate. An adaptation per load or query category can help if it is supported and validated. There is no universally optimal range: output length, draft method, hardware and concurrency change the compromise. Keep a baseline without speculation and the possibility of deactivation.
-
----
-
-What are the ways to produce the draft of a specific decoding? <!--anki:507674457b374c6c452c-->
-?
-A **draft** can come from a small model, a context search, or a module associated with the target.
-
-- **Separate model**: autoregressive proposal with clean cost and cache.
-- **Lookup of tokens**: continuations already present in the prompt or a corpus of suffixes.
-- **Heads or auxiliary modules**: Medusa, EAGLE, MTP families, with different training dependencies and algorithms.
-
-The draft does not need to be as competent as the target; it must offer often useful continuations quickly enough. The verification method remains decisive to preserve the distribution: not all combinations of heads and acceptance are automatically accurate.
-
----
-
-When is the quick lookup (n-grams) effective? <!--anki:75357b292e2173597c45-->
-?
-The **prompt lookup** offers continuations already encountered after a corresponding tokens sequence. It can help when an output takes up the input a lot, for example a code edition or an extraction, but not necessarily on any task with these names.
-
-If the context contains `return total / len(items)` and the output joins `return total /`, the engine can offer `len(items)`. The target still needs to check according to the algorithm selected. There is no second network to load, but search, indexes and buffers consume resources. Measure the rate of really useful recoveries and the cost of their checks.
-
----
-
-What is tree checking in speculative decoding? <!--anki:7548316562267e3a7176-->
-?
-A **proposal tree** retains several possible continuations rather than a single string. The target can evaluate its nodes in a pass using a mask that lets each node consult its prefix and ancestors, without mixing incompatible branches.
-
-The choice of the path sent then depends on the verification and sampling algorithm. More branches increase the chances of a useful continuation, but also verified positions, temporary memory and coordination. Simply exploring a tree does not guarantee any time saving or distribution accuracy. Measure the cost per token confirmed and specify the variant used.
-
----
-
-When Does Speculative Decoding Help and When Does It Night? <!--anki:515b7d72714b55672d64-->
-?
-- **Help**: small batches and latency-sensitive services, where the GPU is waiting for memory; predictable text (code, JSON, copy); low temperature
-- **Night**: **big batches** where the GPU is already saturated in calculation (checking consumes this calculation and lowers the total flow); high temperature or very creative text (low acceptance)
-
-Compare to the normal decode with equal concurrency: a better TPOT for an isolated query can be accompanied by a lower throughput and longer queues in production.
-
----
-
-What inference metrics does special decoding improve? <!--anki:503836423d712d492f3d-->
-?
-It mainly targets the **time per token output** and the duration of long responses. It does not remove the prefill from the prompt; draft, compilation or scheduling can also modify the TTFT observed.
-
-With TTFT of 400 MS and 20 ms between tokens, A response from `N` tokens Hard `400 + (N−1) × 20` MS. Divide these intervals by two gives **780 → 590 ms for 20 tokens**, and **10.38 → 5.39 s for 500**. This calculation assumes constant cadence and TTFT unchanged. Live streaming, also measure breaks between groups of tokens and the flow under load.
-
----
-
-How to enable special decoding in an inference server? <!--anki:676979656b57647b6226-->
-?
-The main engines support it: vLLM, SGLang, TensorRT-LLM, llama.cpp. In vLLM:
-```bash
-vllm serve <target-model> --speculative-config '{
-  "method": "ngram", "num_speculative_tokens": 4,
-  "prompt_lookup_min": 2, "prompt_lookup_max": 5 }'
-```
-Other values of `method`: `draft_model`, `eagle3`, `mtp`, `suffix`...
-
-The command is an example to adapt to the installed version; check the methods compatible with the model, parallelism and hardware. The n-gram mode offers suites from the context without loading a small model. Measure acceptance rate, latency and throughput: a proposal often rejected can slow down the service.
-
----
-
-What costs and constraints does the specific decoding impose? <!--anki:4d413c2a2c4a61556e39-->
-?
-Count **draft calculation**, verification, synchronization, temporary cache and possible additional model. A small separate model has its weight and its state; a lookup uses rather index and buffers, without second neural network.
-
-The common tokens standard space scheme assumes a compatible tokenizer; inter-tokenizer techniques exist but require a specific mechanism. Trained heads must match the target and the mode used. Check constraints of parallelism, quantification and structured generation. Acceptance does not decide on its own: a method that keeps many tokens can consume the capacity needed for other requests.
-
----
-
-What metrics to follow for the specific decoding? <!--anki:732143772f26244d7852-->
-?
-Separate **draft acceptance**, **useful tokens issued by verification**, latency and overall capacity. A token correction or bonus counts in useful outputs, without being an accepted proposal.
-
-In the standard linear scheme, out of early shutdown: average emitted length = `1 + accepted proposals / verification passes`. The ratio `accepted / proposed` answers another question. Also follow acceptance by position, drafting time and verification, memory and goodput. The counter names depend on the engine and version; control their definition. EOS, proposals of variable length and output constraints require an explicit count.
-
----
-
-How do I validate a deployment with special decoding? <!--anki:6c70435e57353c775b6d-->
-?
-1. **Fix reference**: target, tokenizer, sampling, constraints and hardware; identify if the variant announces an exact check.
-2. **Control results**: compare greedy with numerical gap analysis; in sampling, examine relevant distributions and quality with uncertainty.
-3. **Test multiple loads**: draft, check, TTFT, stream pauses, goodput and memory, on the same lengths.
-4. **Check stops**: EOS, exit limit, rejection and early rejection with cache properly restored.
-5. **Decide according to SLO** and maintain a return to normal decode.
-
-Stable evaluation completes algorithmic validation; it does not by itself show that two distributions are identical.
-
----
-
-Calculation: a draft costs 2 ms for a block, its verification 10 ms and accepts on average three useful tokens. What ideal gain compared to 6 ms by token without speculation? <!--anki:3234653339366662386438313464663039353764653432633838636563643462-->
-?
-The block costs `2 + 10 = 12 ms`. If “three useful tokens” means **three tokens issued in total**, correction or bonus included:
+In **greedy** decoding, a proposal is accepted if it equals the target's argmax on the same validated prefix. In exact **speculative sampling**, a token `x` drawn from the draft distribution `q` is accepted with probability `min(1, p(x)/q(x))`, where `p` is the target distribution:
 ```text
-time = 12/3 = 4 ms/token; acceleration = 6/4 = 1.5×
+u ~ Uniform(0, 1); accept x if u ≤ p(x) / q(x)
+first rejection → sample a correction from normalize(max(p − q, 0)); discard the rest
+all accepted    → sample one bonus token from p at the extended prefix
 ```
-If, on the other hand, there were three accepted proposals **plus** a bonus, four tokens would be issued: `12/4 = 3 ms/token`, or `2×`.
-
-These results assume constant costs, no anticipated termination and comparable conditions. Include draft memory, synchronization and actual load for a deployment decision; one gain per sequence does not guarantee more useful queries per second.
+`p` and `q` must be the distributions actually sampled from, after temperature, top-p and grammar masks. Using raw scores on one side and filtered probabilities on the other breaks the guarantee.
 
 ---
 
-Why can the target check multiple positions without knowing the future real tokens? <!--anki:3232636563643463316334383431643862396565303838373464393862383235-->
+Does speculative decoding degrade quality? <!--anki:47393e6c375564426d2e-->
 ?
-It receives an already explicit **proposed continuation** and calculates conditional distributions under causal mask, as when it treats a known prompt.
-```text
-position 1: p(a | prefix)
-position 2: p(b | prefix, a)
-position 3: p(c | prefix, a, b)
-```
-These calculations can be grouped into a pass on the positions; the layers remain ordered. As long as `a,b` are accepted, their conditioning is suitable. If `b` is rejected, the distribution calculated after `a,b` no longer describes the actual emitted continuation: the following propositions must be discarded: “Parallel” here means scores on known hypotheses, not independent prediction of the future.
+**Not in the exact scheme.** Rejection sampling with the residual correction provably reproduces the target distribution, and greedy verification reproduces the target's greedy choices. The draft changes speed, never which outputs are possible or how likely they are.
+
+The guarantee does not extend to every method called "speculative": relaxed acceptance rules, such as Medusa's typical acceptance, trade exactness for speed, and a quantized target is itself a different model. Batched kernels and floating-point rounding can also change individual outputs, so the same seed may not give the same text. Check the algorithm, then measure quality and numerical deviations on your traffic.
 
 ---
 
-Calculation: with p=(0.6; 0.3; 0.1) and q=(0.2; 0.3; 0.5) on A,B,C, what probabilities of acceptance? <!--anki:3633616434326637336366643463653661653836346235383533653432363865-->
+Calculation: in speculative sampling with p=(0.6; 0.3; 0.1) and q=(0.2; 0.3; 0.5) on A, B, C, what are the acceptance probabilities? <!--anki:3633616434326637336366643463653661653836346235383533653432363865-->
 ?
-Apply `min(1,p/q)` to each proposal:
+Apply `min(1, p/q)` to each proposal:
 ```text
-A : min(1, 0,6/0,2) = 1
-B : min(1, 0,3/0,3) = 1
-C : min(1, 0,1/0,5) = 0,2
+A: min(1, 0.6 / 0.2) = 1
+B: min(1, 0.3 / 0.3) = 1
+C: min(1, 0.1 / 0.5) = 0.2
 ```
-The draft proposes `C` with probability 0.5, but only a fifth of these proposals are accepted. The total accepted mass is `0,2 + 0,3 + 0,1 = 0,6`; the rejected mass is 0.4. The three components are probabilities at the same prefix, after the selected sampling settings. An acceptance equal to one does not mean that this token will be systematically proposed or emitted.
+The draft proposes `C` half the time, but only one in five of these proposals survives. The total accepted mass is `0.2 × 1 + 0.3 × 1 + 0.5 × 0.2 = 0.6`, so a rejection happens with probability 0.4. Both distributions are taken at the same prefix, after the same sampling settings. An acceptance probability of 1 does not mean that the token is often proposed or emitted.
 
 ---
 
-Calculation: in the example p=(0.6; 0.3; 0.1), q=(0.2; 0.3; 0.5), what to shoot after a rejection? <!--anki:6263393163343864323865343465396261386237326263623763613564313561-->
+Calculation: in speculative sampling with p=(0.6; 0.3; 0.1) and q=(0.2; 0.3; 0.5) on A, B, C, what is sampled after a rejection? <!--anki:6263393163343864323865343465396261386237326263623763613564313561-->
 ?
-The **Positive residual mass** is worth:
+The **positive residual** is:
 ```text
-max(p−q,0) = (0,4 ; 0 ; 0)
-after normalization: r = (1; 0; 0)
+max(p − q, 0) = (0.4; 0; 0)
+normalized:  r = (1; 0; 0)
 ```
-The correction is therefore `A`. By aggregating the accepted proposals `(0,2;0,3;0,1)` and the rejection mass `0,4` redirected to `A`, we find exactly `(0,6;0,3;0,1)`.
+The correction is therefore always `A`. Accepted proposals contribute `(0.2; 0.3; 0.1)` and the rejection mass of 0.4 all goes to `A`, which restores exactly `(0.6; 0.3; 0.1)`.
 
-This example uses the same prefix and the normalized distributions indicated. It shows why simply firing in `p` after rejection would be wrong: some masses of `p` have already been brought by the accepted tokens. If `p=q`, no rejection occurs theoretically; the residual does not have to be normalized.
+Sampling the correction from `p` instead would over-represent B and C, whose mass the accepted proposals already supplied. If `p = q`, no rejection occurs and the residual never needs normalizing.
 
 ---
 
 Why does the residual correction preserve the target distribution in the exact speculative sampling? <!--anki:3266636462356239346462303434383539643535633831363834343436363938-->
 ?
-The probability of sending `x` via an accepted proposal is `q(x) × min(1,p(x)/q(x)) = min(p(x),q(x))` on the draft support.
-
-The missing mass to reach `p(x)` is therefore `max(p(x)−q(x),0)`. The total probability of rejection is the sum of these gaps; draw a standardized correction reinjects them exactly.
+A token `x` can be emitted in two ways. Through an accepted proposal, with probability `q(x) × min(1, p(x)/q(x)) = min(p(x), q(x))`. Through the correction, which redistributes the total rejection mass in proportion to `max(p(x) − q(x), 0)`:
 ```text
-mass accepted for x + corrected mass for x
-= min(p(x),q(x)) + max(p(x)−q(x),0) = p(x)
+P(emit x) = min(p(x), q(x)) + max(p(x) − q(x), 0) = p(x)
 ```
-Applying this reasoning successively to the validated prefixes gives the guarantee of the schema. Rounded and approximate implementations require a separate control; the demonstration assumes the distributions actually used.
+The total rejection probability equals the sum of these positive gaps, which is why normalizing the residual works. Applying the argument position by position on validated prefixes gives the guarantee for the whole block. Approximate or rounded implementations need a separate check: the proof assumes the distributions actually used.
 
 ---
 
-Why should I remove proposals after a rejection from the KV? <!--anki:3163353664666432396164393461306339663265663264346664366335323739-->
+Why does the acceptance probability of one speculative token equal one minus the total variation distance between target and draft? <!--anki:3736383239643961643831663432353738346439353563633464313866313638-->
 ?
-The K/V calculated for a proposal belongs to a hypothetical **prefix**. After the first divergence, the sequence no longer corresponds to the tokens actually emitted.
+Summing the accepted mass over all tokens gives:
+```text
+β = Σ_x q(x) · min(1, p(x)/q(x)) = Σ_x min(p(x), q(x)) = 1 − TV(p, q)
+TV(p, q) = ½ Σ_x |p(x) − q(x)|
+```
+With `p = (0.6; 0.3; 0.1)` and `q = (0.2; 0.3; 0.5)`: `β = 0.2 + 0.3 + 0.1 = 0.6` and `TV = ½ × (0.4 + 0 + 0.4) = 0.4`.
 
-If `a,b` is accepted but `c` is replaced by `x`, the states of `c,d` should not remain as if they were describing `x` and its sequence. Restoring block lengths and tables, and then integrating the correction before the next proposals. The draft and the target must be resynchronized, depending on the method.
+A draft is therefore good when its whole distribution **overlaps** the target's, not merely when its top token sometimes matches. This is why drafts are distilled to imitate the target, and why acceptance often falls when temperature flattens both distributions differently. The α of speed models is the average of β over real prefixes.
 
 ---
 
-Why does an acceptance rate of 80% not mean an acceleration of five? <!--anki:6365323832323936386137623438313638353933613235623561313735613838-->
+Do not confuse: speculative decoding and serving a smaller distilled model? <!--anki:3463346438383539663534643463646461656563303165613165633930383930-->
 ?
-The **Ratio of accepted proposals** does not measure the time of the draft or the verification; even when many proposals pass, producing them can be costly.
+- **Speculative decoding**: the small model only **proposes**; the target decides every emitted token. Quality stays the target's, and the memory cost is the target plus a draft.
+- **Distilled replacement**: the small model **answers alone**. It is cheaper in memory and compute at every load, but its quality is its own and must be evaluated as a new model.
 
-In the constant conditional acceptance model `α=0,8` and four propositions, the average number emitted is `1+0,8+0,8²+0,8³+0,8⁴ = 3,3616`. If a speculative iteration costs twice a normal step, the ideal gain is only `3,3616/2 ≈ 1,68`. This model ignores EOS and real dependencies. Do not directly deduce `α` from a counter whose denominator includes propositions never reached after rejection.
+Speculation buys latency without changing quality; replacement buys cost and throughput at a quality risk. They can coexist: a distilled model serves some routes while speculation accelerates the target on others ([[53-synthetic-data-distillation|distillation]]).
 
 ---
 
-What to check before claiming that a variant of speculative decoding is lossless? <!--anki:3766663732336130383630323437373838633361666266373635386232306638-->
-?
-Identify **The exact verification algorithm**, its settings and its reference target. Some methods voluntarily release verification to save time; the name "speculative" does not guarantee the preservation of distribution.
+## Gain, metrics and tuning
 
-Compare the same target, tokenizer, filters and constraints, then test greedy and sampling according to their protocol. The current documentation of vLLM distinguishes in particular the standard rejection of approximate variants like FLy. An unchanged business evaluation is not a mathematical proof of distribution identity; conversely, different texts for the same seed do not refute the theoretical guarantee alone. Measure quality, relevant distributions and numerical deviations.
+What is the speed gain of speculative decoding? <!--anki:657749397926736d7a6f-->
+?
+In a simplified model, each of the k proposals is accepted with constant conditional probability α, and every pass emits one extra target token. The expected number of tokens per verification pass is:
+```text
+E = 1 + α + α² + … + α^k = (1 − α^(k+1)) / (1 − α)
+α = 0.8, k = 4 → E = 3.3616 tokens per pass   (limit k + 1 when α = 1)
+speedup ≈ E × t_decode / (t_draft + t_verify + t_overhead)
+```
+A high acceptance rate is not enough if the draft is slow: the denominator decides. Real acceptance varies with position and content, and EOS or output limits truncate blocks. Measure the gain under the production load.
+
+---
+
+Calculation: a speculative draft proposes 3 tokens, each accepted with constant conditional probability 0.8; the procedure also emits one target token after a rejection or full acceptance. What average number of tokens is emitted per cycle? <!--anki:3836646662373061396236313466613138613031353765616331366635666330-->
+?
+The expectation is **1 + 0.8 + 0.8² + 0.8³ = 2.952 tokens** per cycle. The 1 is the target token that every cycle emits, correction or bonus. Then 0.8 is the probability that the first proposal is accepted, 0.8² that the first two are, and 0.8³ that all three are.
+
+This assumes no EOS and no output limit inside the block. The speedup is not 2.952×: divide by the cost of drafting, verification and cache management, then compare with the reference decode.
+
+---
+
+Calculation: Leviathan et al. model the walltime speedup as (1 − α^(γ+1)) / ((1 − α)(γc + 1)), where c is the draft step time divided by the target step time. With α = 0.8, compare γ = 2, 4 and 8 for c = 0.05 and c = 0.2. <!--anki:6339383637373438666434613437316562373961346565633463663137316431-->
+?
+```text
+                γ = 2    γ = 4    γ = 8
+tokens / pass   2.440    3.362    4.329
+c = 0.05        2.22×    2.80×    3.09×
+c = 0.20        1.74×    1.87×    1.67×
+```
+With a very cheap draft, long proposals still pay: the optimum is near γ = 8. With a draft costing a fifth of a target step, γ = 4 is close to optimal and γ = 8 does worse than γ = 2.
+
+The model assumes independent acceptance with constant α, a verification pass costing one normal step and no other overhead. It explains why cheap heads such as EAGLE or MTP use longer proposals than separate draft models, but the real optimum must be measured under load.
+
+---
+
+How to choose the number of tokens proposed (k) in speculative decoding? <!--anki:46282560713f4b67613d-->
+?
+Raising **k** adds chances of long accepted runs, but also draft time, verified positions and temporary KV. Because one early rejection wastes every later proposal, the value of position i falls roughly like `α^i`.
+
+Sweep several values at production traffic and compare useful tokens per second and latency percentiles, not the acceptance rate. The best k falls when the draft is expensive or acceptance is low, and rises with cheap drafts on predictable text. Adaptive policies, per request or per load level, help when the engine supports them. Keep a no-speculation baseline and the ability to switch speculation off.
+
+---
+
+Why should speculation length adapt to load and to each request? <!--anki:6663633834353964356532393435623939343664613966323762373261386137-->
+?
+The best k depends on **acceptance**, which varies by request, and on **spare compute**, which varies with batch size. A fixed k tuned on a quiet benchmark wastes compute at peak and leaves gains unused off-peak.
+
+Adaptive policies include lowering k or disabling speculation above a batch-size threshold, using each request's acceptance history, stopping a draft when its confidence falls (dynamic trees do this per branch), or routing only latency-sensitive traffic to speculative replicas. Each policy needs a measured threshold, monitoring of its switches and a comparison with the best fixed setting.
+
+---
+
+What metrics should you track for speculative decoding? <!--anki:732143772f26244d7852-->
+?
+Separate the **draft acceptance rate** (accepted ÷ proposed), the **mean acceptance length** (tokens emitted per verification pass), latency and overall capacity. A correction or bonus token counts as emitted output, but not as an accepted proposal.
+
+In the standard linear scheme, without early stop:
+```text
+mean emitted per pass = 1 + accepted proposals / verification passes
+```
+Also track acceptance by position, draft and verification time, memory and goodput, segmented by route or task. Counter names and definitions vary across engines and versions: check whether a denominator includes positions never reached after a rejection. EOS, variable-length proposals and output constraints require explicit counting.
+
+---
+
+Calculation: over 400 verification passes with k = 3, an engine reports 1,200 proposed tokens and 840 accepted. Assuming one target token per pass and no early stop, what are the acceptance rate and the mean acceptance length? <!--anki:3131386364636463613134343462346139613466363866633432306161383863-->
+?
+```text
+acceptance rate        = 840 / 1,200 = 0.70
+accepted per pass      = 840 / 400   = 2.1
+mean acceptance length = 1 + 2.1     = 3.1 tokens per pass
+```
+The two numbers answer different questions. The rate describes draft quality per proposal; the length measures what each costly verification pass actually produces, and it drives the speedup. Their relation depends on k: with k = 2, the same 0.70 rate would give at most `1 + 2 × 0.70 = 2.4` tokens per pass.
+
+Some engines report the length without the bonus token, or count proposals never reached after a rejection. Check the definitions before comparing engines or papers.
+
+---
+
+Why does an 80% speculative acceptance rate not mean a fivefold speedup? <!--anki:6365323832323936386137623438313638353933613235623561313735613838-->
+?
+The **acceptance rate** says nothing about the time spent drafting and verifying. Even when most proposals pass, producing them can be expensive.
+
+With constant conditional acceptance `α = 0.8` and four proposals, the expected output per pass is `1 + 0.8 + 0.8² + 0.8³ + 0.8⁴ = 3.3616` tokens. If one speculative iteration costs twice a normal decode step, the ideal gain is only `3.3616 / 2 ≈ 1.68×`. This model ignores EOS and dependence between positions. Do not derive `α` from a counter whose denominator includes proposals never reached after a rejection.
+
+---
+
+Calculation: a speculative draft costs 2 ms per block, its verification 10 ms, and each block yields on average three useful tokens. What ideal gain compared with 6 ms per token without speculation? <!--anki:3234653339366662386438313464663039353764653432633838636563643462-->
+?
+The block costs `2 + 10 = 12 ms`. If "three useful tokens" means **three tokens emitted in total**, correction or bonus included:
+```text
+time = 12 / 3 = 4 ms per token; speedup = 6 / 4 = 1.5×
+```
+If it means three accepted proposals **plus** the bonus token, four tokens are emitted: `12 / 4 = 3 ms` per token, or `2×`. The definition of the counter changes the conclusion.
+
+Both results assume constant costs, no early stop and identical conditions. For a deployment decision, add draft memory, synchronization and the real load: a gain per sequence does not guarantee more useful requests per second.
+
+---
+
+When does speculative decoding help, and when does it hurt? <!--anki:515b7d72714b55672d64-->
+?
+- **Helps**: small batches and latency-sensitive services where decode waits on memory; predictable text (code, JSON, copying from context); low temperature; long outputs where decode dominates.
+- **Hurts**: large batches where the GPU is already compute-bound, so verification steals compute from other requests; high temperature or creative text, where acceptance falls; very short outputs dominated by prefill.
+
+Long contexts are an exception: when KV reads dominate, speculation can help even at larger batch. Compare with normal decoding at the same concurrency: a better TPOT for one request can coexist with lower total throughput and longer queues.
+
+---
+
+Which inference metrics does speculative decoding improve? <!--anki:503836423d712d492f3d-->
+?
+It mainly targets **TPOT/ITL** and therefore the duration of long answers. It does not shorten the prompt prefill, and draft setup or scheduling can even add to the TTFT.
+
+With a TTFT of 400 ms and 20 ms between tokens, an answer of `N` tokens lasts `400 + (N − 1) × 20` ms. Halving the interval gives **780 → 590 ms for 20 tokens** and **10.38 → 5.39 s for 500 tokens**: the longer the answer, the larger the benefit. This assumes a constant cadence and an unchanged TTFT. In streaming, also measure pauses between token groups and throughput under load.
+
+---
+
+Why can speculative decoding gain less on an MoE target than on a dense target? <!--anki:6231666430643662613839613438343061636632333534663733343663393561-->
+?
+At batch 1, a dense target reads all its weights every step, so verifying k + 1 positions adds little memory traffic. An **MoE** step reads only the experts routed for that token; verifying several positions routes each one independently and can **activate many more experts**:
+```text
+1 token  × top-2 of 64 experts → 2 experts read
+5 tokens × top-2 of 64 experts → up to 10 experts read
+```
+The verification pass then costs more than one decode step, which shrinks the speedup that acceptance alone predicts. The effect fades at large batch, where most experts are already active ([[136-mixture-of-experts|MoE]]). Measure verification time on the MoE itself rather than reusing dense estimates.
+
+---
+
+Why can speculative decoding raise throughput at large batch for long contexts? <!--anki:3835303037333564646566303463613561363737656438623264356365626533-->
+?
+At large batch with **short** contexts, decode becomes compute-bound and speculation competes for compute. With **long** contexts, each step must also read every request's **KV cache**; this traffic grows with batch size and length, so decode stays memory-bound even at large batch.
+
+Verifying several positions per KV read then amortizes that traffic, as it amortizes weight reads at small batch. MagicDec exploits this with drafts that read a **sparse or windowed KV cache**, keeping the draft cheap while the target verifies with full attention. The rule "disable speculation at high load" therefore depends on context length: measure at the real length distribution.
+
+---
+
+## Draft methods
+
+What are the ways to produce the draft in speculative decoding? <!--anki:507674457b374c6c452c-->
+?
+A draft can come from a separate model, from text already seen, or from extra modules on the target:
+- **Separate small model**: autoregressive proposals with its own weights and KV cache; it needs a compatible tokenizer.
+- **Lookup without a network**: prompt n-grams, suffix trees over past outputs, or Jacobi-style lookahead.
+- **Modules on the target**: Medusa heads, EAGLE draft layers or MTP modules that reuse the target's hidden states.
+- **Self-speculation**: an early exit of the target itself drafts, and the full model verifies.
+
+The draft need not be competent, only cheap and often right. Exactness depends on the acceptance rule, not on the type of draft.
+
+---
+
+When is prompt lookup (n-gram) speculation effective? <!--anki:75357b292e2173597c45-->
+?
+**Prompt lookup** matches the last generated tokens against the prompt and proposes what followed them there. It pays off when the output copies large parts of the input: code editing, document rewriting, extraction with quotations, or chats that repeat earlier answers.
+
+If the context contains `return total / len(items)` and the output reaches `return total /`, the engine proposes `len(items)`. There is no second network to load, but matching and buffers still cost a little, and free-form answers rarely match. The target still verifies every proposal. Measure the share of passes where a match exists and the tokens accepted per match.
+
+---
+
+Why does SuffixDecoding suit agentic workloads? <!--anki:3764343161626461356433353466666562373539363034316530646639643139-->
+?
+Agents often regenerate text that already exists: the same tool-call skeletons, file contents and plans rewritten across turns. **SuffixDecoding** indexes prompts and **previous outputs** in suffix trees, then proposes the continuation that most often followed the current suffix.
+
+It is model-free: drafting costs CPU lookups rather than GPU steps. It also adapts the number of speculated tokens to the strength of the match, with long runs on repetitive outputs and almost none on novel text. The gain depends on repetition in your traffic. An index shared between tenants raises the same isolation questions as a shared [[66-prefix-caching-radix-attention|prefix cache]]. Measure acceptance per route.
+
+---
+
+What is lookahead decoding? <!--anki:3039616434353031333431653430356261336665303837376264353662353964-->
+?
+**Lookahead decoding** needs no draft model. It runs **Jacobi iterations**: the model updates guesses for several future positions in parallel, and the trajectories of these guesses yield candidate **n-grams** kept in a pool.
+
+In the same forward pass, a verification branch checks pool n-grams that start with the current last token and accepts the longest prefix the target would have produced, so the output stays exact. Guessing and verifying spend extra compute every step, which suits GPUs underused at small batch. Gains are usually smaller than with well-trained draft heads, but there is nothing to train and no extra weights.
+
+---
+
+What is self-speculative decoding? <!--anki:3964656232643330333864653433346462356438633537386236373833336332-->
+?
+The **target drafts for itself**: a shallow path through the same network, such as the first layers followed by the output head (early exit) or a pass that skips some layers, proposes tokens; the full model verifies them.
+
+There are no extra draft weights to store, and verification can reuse the early layers' computation and KV. LayerSkip trains the model with layer dropout and an early-exit loss so that shallow exits predict well; without such training, early exits of a standard model are often poor drafts. Exactness still comes from verification by the full model.
+
+---
+
+How do Medusa heads produce speculative tokens? <!--anki:3739343931333861386461353465386562643731313130373263306162356163-->
+?
+**Medusa** adds several small **decoding heads** on the target's last hidden state. Head i predicts the token i + 1 positions ahead, all from the same hidden state, so there is no separate draft model and no second KV cache.
+
+The top candidates of each head are combined into a **tree** verified in one pass with tree attention. **Medusa-1** trains the heads on a frozen backbone, which leaves the target unchanged. **Medusa-2** fine-tunes heads and backbone together for higher acceptance, which changes the model and requires care to keep its quality. Heads trained on one checkpoint must be retrained when the target changes.
+
+---
+
+Why is Medusa's typical acceptance not lossless? <!--anki:3263343337333330623136393433663462646334376365353366326135633734-->
+?
+**Typical acceptance** keeps a candidate when the target gives it enough probability, with a threshold that loosens when the target distribution is uncertain:
+```text
+accept x if p(x) > min(ε, δ · exp(−H(p)))      H = entropy of p
+```
+There is no rejection-sampling correction, so emitted tokens no longer follow `p` exactly: plausible but less likely continuations are accepted more often. The aim is to keep acceptance high at non-zero temperature, where strict rejection sampling rejects many proposals.
+
+Treat it as a quality-speed trade-off to evaluate, not as an exact method. At temperature 0, verification against the target's argmax remains exact.
+
+---
+
+How does EAGLE draft tokens at the feature level? <!--anki:3730383666363561333961323432386139656266616364393066376162323530-->
+?
+**EAGLE** trains a lightweight draft network, about one decoder layer, that predicts the target's **next hidden feature** (the state just before the output head) rather than the next token. The target's own output head turns each predicted feature into token probabilities.
+
+The draft also receives the **token sampled at the previous step**, shifted by one position, which removes the ambiguity of predicting a feature without knowing which token was chosen. Because it reuses the target's features, the draft is cheap and well aligned. Verification uses the target with standard rejection sampling, so the output distribution is preserved.
+
+---
+
+What did EAGLE-2 and EAGLE-3 change in feature-level drafting? <!--anki:6664643639336139363431373462393462613532613535613239306132613831-->
+?
+- **EAGLE-2** replaces the fixed draft tree with a **dynamic tree**: the draft's confidence scores approximate acceptance probability, so the engine expands the most promising branches for each context.
+- **EAGLE-3** drops feature prediction and predicts **tokens directly**, fusing low-, mid- and high-level features of the target. Its **training-time test** feeds the draft's own predictions back during training, as happens at inference.
+
+With these changes, acceptance keeps improving as training data grows, which the feature-prediction objective limited. Verification remains lossless; the gain still depends on batch size and domain.
+
+---
+
+Do not confuse: Medusa heads and an EAGLE draft head? <!--anki:6165663039373934656338353436623038363436386538393662653135376365-->
+?
+- **Medusa**: parallel heads read the **same** last hidden state; head i guesses position i + 1 ahead without seeing what earlier heads chose, so later proposals in a block agree less with each other.
+- **EAGLE**: one draft layer runs **autoregressively**, conditioning each proposal on the previously drafted features and tokens. It costs a few small sequential steps but reaches longer accepted runs.
+
+Both are trained against one target checkpoint and add little memory compared with a separate draft model. Compare them on mean acceptance length and end-to-end latency at your batch size.
+
+![Medusa heads guess t+1 to t+3 independently; EAGLE drafts them in sequence.](../assets/diagrams/ai-engineering-medusa-eagle.png)
+
+[Diagram references](https://arxiv.org/abs/2401.10774) · [EAGLE](https://arxiv.org/abs/2401.15077).
+
+---
+
+How can multi-token prediction (MTP) modules serve as a speculative draft? <!--anki:6663373133353263396161383433333139396362333532613762666535373563-->
+?
+Some models are pretrained with **MTP modules** that predict additional future tokens sequentially, each with a small transformer block, to densify the training signal; DeepSeek-V3 is the reference example. At inference the modules can be dropped, or reused as a **built-in draft** whose proposals the main model verifies.
+```text
+reported acceptance of the second token: 85–90%
+expected tokens per step ≈ 1 + 0.85…0.90 = 1.85…1.90
+reported decode speedup ≈ 1.8× tokens per second
+```
+The draft is trained with the model, so no separate alignment is needed. The gain still depends on engine support, batch size and the acceptance measured on your own traffic.
+
+---
+
+How can you improve a draft model's acceptance without touching the target? <!--anki:6365356430643439636465363463333761656337633266613830643066313061-->
+?
+Make the draft **imitate the target**, not the ground truth:
+1. **Distill** it on outputs generated by the target on representative prompts, with the same chat template and sampling settings.
+2. **Cover the domain**: languages, code, tool calls and formats seen in production.
+3. **Align tokenization**: same tokenizer and special tokens, or an explicit cross-tokenizer mapping.
+4. **Retrain after target changes**: a new checkpoint, fine-tune or quantization shifts `p`.
+
+Measure the result as mean acceptance length per segment and end-to-end latency. Distillation spends training effort to raise overlap with the target; it never changes the target's outputs.
+
+---
+
+What is tree verification in speculative decoding? <!--anki:7548316562267e3a7176-->
+?
+A **draft tree** keeps several candidate continuations instead of a single chain. The target scores all nodes in one pass with a **tree attention mask**: each node attends to the prefix and to its own ancestors, never to sibling branches.
+
+The engine then keeps the longest accepted path. More branches raise the chance that one path survives, but add verified positions, KV slots and bookkeeping, which hurt at large batch. In sampling, exactness requires a multi-branch acceptance rule such as recursive rejection sampling; greedy trees simply follow the target's argmax. Static and dynamic trees exist: measure the cost per accepted token.
+
+---
+
+## Serving in production
+
+How do you enable speculative decoding in an inference server? <!--anki:676979656b57647b6226-->
+?
+vLLM, SGLang, TensorRT-LLM and llama.cpp support it. In vLLM, an n-gram configuration looks like this:
+```bash
+vllm serve <target-model> --speculative-config '{
+  "method": "ngram", "num_speculative_tokens": 4,
+  "prompt_lookup_min": 2, "prompt_lookup_max": 5 }'
+```
+Other `method` values include `draft_model`, `eagle`, `eagle3`, `mtp` and `suffix`; methods with trained weights also take a `model` path for the draft.
+
+Adapt the command to the installed version, and check which methods support the model, parallelism and hardware. Then compare acceptance, latency and throughput with the same server without speculation: a draft that is often rejected slows the service.
+
+---
+
+What costs and constraints does speculative decoding impose? <!--anki:4d413c2a2c4a61556e39-->
+?
+Count **draft compute**, verification of extra positions, synchronization, temporary KV and, for a separate draft, its weights and its own KV cache. Lookup methods need indexes and buffers but no second network.
+
+The standard scheme assumes that draft and target share a **tokenizer**; cross-tokenizer methods exist but need an explicit token mapping. Trained heads (Medusa, EAGLE, MTP) belong to one target checkpoint and must be retrained or re-measured when it changes. Check compatibility with tensor parallelism, quantization, structured outputs and sampling settings. A draft that consumes KV memory lowers the concurrency available to the target.
+
+---
+
+How does speculative decoding interact with constrained (structured) generation? <!--anki:3230343363316237393636313433656139323631376362653434326234626565-->
+?
+Draft and target must respect the **same grammar**. The target distribution `p` used for acceptance is the masked one; otherwise the engine may accept tokens the grammar forbids, or compute a wrong residual.
+
+The grammar state machine must advance only on **accepted** tokens and roll back with the KV cache after a rejection. Masking the draft's proposals too raises acceptance, but the `q` used in the acceptance rule must then be the masked distribution. Test [[63-guided-generation|JSON outputs]] with rejections inside strings and numbers, and check that your engine version supports this combination.
+
+---
+
+Why must rejected speculative proposals be removed from the KV cache? <!--anki:3163353664666432396164393461306339663265663264346664366335323739-->
+?
+The K/V entries computed for proposals belong to a **hypothetical prefix**. After the first divergence, they no longer describe the tokens actually emitted.
+
+If `a, b` are accepted but `c` is replaced by `x`, the entries for `c` and `d` must not remain as if they described `x` and its continuation: later tokens would attend to text that never existed. The engine rolls back sequence lengths and block tables, writes the correction, and resynchronizes the draft's own state (its KV cache or hidden features) before the next proposals. Test this rollback explicitly: errors silently corrupt later outputs.
 
 ---
 
 Why can speculative tokens arrive in small groups in a stream? <!--anki:3662343236653065666364663462323138326463363730306564393633346230-->
 ?
-The **validation is done by iteration**: several tokens become publishable together after the same verification. The client can receive a group and then wait for the next iteration.
+Validation happens **once per iteration**: several tokens become publishable together after the same verification. The client receives a burst, then waits for the next iteration.
 
-A better average time per token therefore does not guarantee a perfectly regular rate. Measure the reception intervals, group sizes and visible breaks, distinguishing engine grouping and network buffering. For voice or interactive display, a long break between two groups can remain troublesome despite a good average rate. The rejected tokens should not be displayed as confirmed text before correction.
-
----
-
-Calculation: a draft proposes 3 tokens, each accepted with constant conditional probability 0.8; the procedure also issues a target token after rejection or full acceptance. What average number of tokens issued per cycle? <!--anki:3836646662373061396236313466613138613031353765616331366635666330-->
-?
-The expectation is **1 + 0.8 + 0.8² + 0.8³ = 2.952 tokens**. Each term corresponds to the probability of reaching an additional position.
-
-This assumes no EOS and no output limit in the block. The speed factor is not automatically 2.952: you have to divide by the cost of the draft, the verification and the management of the cache, and then compare to the reference decode.
+A better average time per token therefore does not guarantee a regular cadence. Measure reception intervals, burst sizes and visible pauses, separating engine grouping from network buffering. For voice or live display, a long pause between two bursts can remain noticeable despite a good average. Rejected tokens must never be displayed as confirmed text.
 
 ---
 
 Why should a server not publish a whole speculative block before validation? <!--anki:6231396365323963363534383463616139306266633165623535313165363136-->
 ?
-The tokens in the draft can be **rejected or after an accepted EOS**. Sending them to the client would reveal a text that the final generation should not contain.
+Draft tokens may be **rejected** or come **after an accepted EOS**. Sending them would show text that the final generation does not contain.
 
-Publish only the validated prefix, meet the shutdown conditions and remove the rejected states. Test rejection to the first token, EOS in the middle and output budget almost exhausted. Streaming must follow the validated target sequence, even if the internal calculation works in groups.
+Publish only the validated prefix, apply stop conditions (EOS, stop strings, output limit) to that prefix, and discard rejected states. Test rejection at the first token, EOS in the middle of a block, a stop string spanning two blocks and a nearly exhausted output budget. The stream must follow the validated target sequence even though the computation works in blocks.
+
+---
+
+What to check before claiming that a variant of speculative decoding is lossless? <!--anki:3766663732336130383630323437373838633361666266373635386232306638-->
+?
+Identify **the exact verification algorithm**, its parameters and its reference target. Some methods deliberately relax verification to gain speed; the word "speculative" does not guarantee that the distribution is preserved.
+
+Compare against the same target, tokenizer, filters and constraints, then test greedy and sampling with a defined protocol. The current vLLM documentation, for example, separates standard rejection sampling from approximate variants such as FLy. An unchanged business evaluation is not a mathematical proof of identical distributions; conversely, different texts for the same seed do not refute the theoretical guarantee. Measure quality, relevant distributions and numerical deviations.
+
+---
+
+How do you validate a deployment with speculative decoding? <!--anki:6c70435e57353c775b6d-->
+?
+1. **Fix the reference**: target, tokenizer, sampling, constraints and hardware; check whether the variant claims exact verification.
+2. **Check outputs**: compare greedy runs with numerical gap analysis; in sampling, compare relevant distributions and quality with uncertainty.
+3. **Test several loads**: draft, verification, TTFT, stream pauses, goodput and memory on the same lengths.
+4. **Check stops**: EOS, output limit and rejection at the first token, with the cache correctly rolled back.
+5. **Decide against the SLO** and keep a switch back to normal decoding.
+
+A stable evaluation complements the algorithmic argument; it does not by itself prove that two distributions are identical.
 
 ---
 
 ## Scenarios
 
-Scenario: you activate the special decoding on your assistant. In test to a user, the generation is twice as fast; in production at peak hours, the total throughput decreases. Why? <!--anki:72653f2439376372473a-->
+Scenario: you enable speculative decoding on your assistant. In a single-user test, generation is twice as fast; in production at peak hours, total throughput decreases. Why? <!--anki:72653f2439376372473a-->
 ?
-1. **Compare to equal traffic**: same lengths, quality and concurrency; measure useful throughput rather than only tokens/s.
-2. **Profile Phases**: A low-batch draft and check can consume extra computation at peak.
-3. **Examine memory**: Weight and KV of draft can reduce the concurrency available to the target.
-4. **Test multiple ks and activation policies**, if the engine allows, including visible queues and pauses.
-5. **Choose according to the joint SLO**: latency, throughput and cost.
+1. **Compare at equal traffic**: same lengths, quality and concurrency; measure useful throughput, not only tokens per second.
+2. **Profile the phases**: at peak, draft and verification consume compute that other requests needed.
+3. **Examine memory**: draft weights and KV can reduce the concurrency available to the target.
+4. **Test several values of k and activation policies**, if the engine allows, including queues and visible pauses.
+5. **Choose against the joint SLO**: latency, throughput and cost.
 
-**Trap**: To conclude in advance that any low load is limited by memory, or that any high load must disable speculation.
+**Trap**: assuming that every low load is memory-bound or that every high load must disable speculation; long contexts can reverse the second rule.
 
 ---
 
-Scenario: your acceptance rate caps to 45% with a small draft model, and the gain is disappointing. What options? <!--anki:4e214843397e5f573d46-->
+Scenario: your speculative acceptance rate plateaus at 45% with a small draft model, and the gain is disappointing. What are your options? <!--anki:4e214843397e5f573d46-->
 ?
-1. **Check the metric**: proposals counted, positions reached, corrections and possible early stops.
-2. **Segment the results** according to inputs, outputs, length and sampling, without assuming that a category guarantees a high rate.
-3. **Measure the cost of the draft** and the actual length confirmed by verification.
-4. **Compare other compatible proposals**: better aligned model, dedicated modules or lookup when repetitions exist.
-5. **Set k or disable by road** based on measured time and quality.
+1. **Check the metric**: proposals counted, positions reached, corrections and early stops.
+2. **Segment the results** by input, output length, language and sampling settings, without assuming any category guarantees a high rate.
+3. **Measure the draft's cost** and the mean acceptance length actually confirmed.
+4. **Improve or replace the draft**: distill it on the target's outputs, or try an EAGLE head, MTP modules or lookup when outputs repeat.
+5. **Tune k or disable by route** based on measured time and quality.
 
-**Trap**: Increase the number of proposals to compensate for early poor acceptance; the rejected sequel can add work without any useful output.
+**Trap**: increasing the number of proposals to compensate for early rejections; the rejected tail adds work without useful output.
 
 ---
 
-Scenario: a quality manager is concerned that the specific decoding changes the answers of the model. How do you reassure him, supporting evidence? <!--anki:6f23684542583862703a-->
+Scenario: a quality manager worries that speculative decoding changes the model's answers. How do you answer, with supporting evidence? <!--anki:6f23684542583862703a-->
 ?
-1. **Identify variant and reference**: Exact standard rejection and released verification do not offer the same guarantee.
-2. **Explain the residual correction**, which restores the missing probability mass in the exact scheme.
-3. **Tester greedy and sampling** with same target and parameters, distinguishing numerical deviations, bug and normal variance.
-4. **Cover limit cases**: EOS, JSON constrained, rejects, cache and exit limit.
+1. **Identify the variant and reference**: exact rejection sampling and relaxed verification do not offer the same guarantee.
+2. **Explain the residual correction**, which restores exactly the missing probability mass in the exact scheme.
+3. **Test greedy and sampling** with the same target and parameters, separating numerical deviations, bugs and normal variance.
+4. **Cover edge cases**: EOS, constrained JSON, rejections, cache rollback and output limits.
 5. **Monitor quality and performance** by segment after deployment.
 
-**Trap**: announce a guarantee for all so-called speculative techniques, or present some identical answers as a general proof of distribution conservation.
+**Trap**: claiming the guarantee for every technique called speculative, or presenting a few identical answers as general proof that the distribution is preserved.
+
+---
+
+Scenario: after you quantize the target to FP8, the EAGLE-3 draft's mean acceptance length falls from 3.4 to 2.2 tokens and the latency gain almost disappears. Quality evaluations of the FP8 target are fine. What do you do? <!--anki:3161663338653231653237363434316162393339306232386266326465373465-->
+?
+1. **Confirm the measurement**: same traffic, k, tree settings and counter definitions before and after.
+2. **Explain the cause**: the head was trained on BF16 features and distributions; quantization shifts both and reduces overlap.
+3. **Retrain or fine-tune the draft** on the features and outputs of the FP8 target, on representative prompts.
+4. **Sweep k and tree size again**, since the optimum moved with acceptance.
+5. **Gate future target changes** on a speculative benchmark, not only on quality ([[68-quantization|quantization]]).
+
+**Trap**: blaming the lossless guarantee or the FP8 quality. The outputs are still those of the FP8 target; only speed was lost.
+
+---
+
+Scenario: one GPU pool serves a code-editing assistant, whose outputs largely copy the input file, and an open-ended chat assistant on the same target. Which speculation methods do you test for each, and how do you decide? <!--anki:3264623538356563333733623435336562333461386232323534366262373264-->
+?
+1. **Profile both routes**: output length, share copied from context, temperature and batch size.
+2. **Code editing**: test prompt lookup or suffix-based drafting first; they are cheap and match long copied spans.
+3. **Chat**: test a trained head (EAGLE, or the model's MTP modules) or a distilled draft; lookup rarely matches free text.
+4. **Measure per route**: mean acceptance length, ITL percentiles and goodput at peak, against no speculation.
+5. **Configure per route** if the engine allows it, with a switch-off threshold at high load.
+
+**Trap**: choosing one method from an aggregate benchmark that averages two very different workloads.
 
 ---
 
@@ -308,16 +528,34 @@ Scenario: a quality manager is concerned that the specific decoding changes the 
 
 - Supplement of 14 November 2026 — Expectancy of tokens validated by cycle: [Leviathan et al — Speculative Decoding](https://arxiv.org/abs/2211.17192).
 
+- Supplement of 14 December 2026 — draft families, acceptance as total variation, walltime model with draft cost, MoE and long-context effects. Mechanisms checked against the authors' papers; speedups quoted only where the card names the source:
+  - [Leviathan et al. — walltime improvement and acceptance as 1 − total variation](https://arxiv.org/abs/2211.17192)
+  - [Cai et al. — Medusa: heads, tree attention and typical acceptance](https://arxiv.org/abs/2401.10774)
+  - [Li et al. — EAGLE: feature-level drafting](https://arxiv.org/abs/2401.15077)
+  - [Li et al. — EAGLE-2: dynamic draft trees](https://arxiv.org/abs/2406.16858)
+  - [Li et al. — EAGLE-3: direct token prediction and training-time test](https://arxiv.org/abs/2503.01840)
+  - [DeepSeek-AI — DeepSeek-V3 technical report: MTP modules reused for speculation](https://arxiv.org/abs/2412.19437)
+  - [Fu et al. — Lookahead decoding with Jacobi iterations](https://arxiv.org/abs/2402.02057)
+  - [Elhoushi et al. — LayerSkip: early exit and self-speculative decoding](https://arxiv.org/abs/2404.16710)
+  - [Oliaro et al. — SuffixDecoding for agentic workloads](https://arxiv.org/abs/2411.04975)
+  - [Sadhukhan et al. — MagicDec: speculation at large batch for long contexts](https://arxiv.org/abs/2408.11049)
+  - [Zhou et al. — DistillSpec: aligning the draft with the target](https://arxiv.org/abs/2310.08461)
+  - [Miao et al. — SpecInfer: tree-based verification](https://arxiv.org/abs/2305.09781)
+
 ## Connections
 - [[62-inference-optimizations|Inference optimizations]] — prefill, decode and memory bandwidth
 - [[65-probabilities-sampling|Probability & sampling]] — why distribution is preserved
 - [[64-inference-metrics-slo|Metrics & SLO]] — effect on TPOT and TTFT
 - [[11-llm-inference-servers|Inference Servers]] — vLLM, SGLang, TensorRT-LLM
 - [[114-reproducibility-variance|Reproducibility & variance]] — digital deviations
-- [[68-quantization|Quantization]] — the other lever to accelerate the decode
+- [[68-quantization|Quantization]] — the other lever to accelerate the decode, and a reason to retrain draft heads
 - [[93-monitoring-inference|Monitoring of inference]] — follow the acceptance in production
 - [[61-kv-cache-attention|KV cache]] — memory that limits concurrency
 - [[69-roofline-prefill-decode|Roofline & Disaggregation]] — which limits each phase of the inference
 - [[60-013-prefill-decode-step-by-step|Prefill & decode step by step]] — track calculated positions, cache and delays
 - [[60-014-inference-parity-validation|Inference parity]] — parity tests of an inference deployment
+- [[136-mixture-of-experts|Mixture of Experts]] — why verification activates more experts
+- [[63-guided-generation|Guided generation]] — grammar masks during drafting and verification
+- [[53-synthetic-data-distillation|Distillation]] — train a draft that imitates the target
+- [[66-prefix-caching-radix-attention|Prefix caching]] — reuse and isolation of shared indexes
 - [[00-moc-ai-engineering|MOC AI Engineering]]

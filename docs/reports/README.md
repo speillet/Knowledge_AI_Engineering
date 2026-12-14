@@ -2,6 +2,7 @@
 
 These dated reports record the scope, additions and validation of individual reviews. Counts and verification dates describe the repository at the time of each report. For current learning instructions, use the [guides](../guides/README.md) and [paths](../paths/README.md).
 
+- **2026-12-14** — [Evaluation metrics, speculative decoding and agentic engineering](evals-speculative-agentic-2026-12-14.md)
 - **2026-11-21** — [Readable flashcard diagrams](flashcard-diagrams-2026-11-21.md)
 - **2026-11-17** — [Retrieval metrics and RL alignment](retrieval-metrics-rl-alignment-2026-11-17.md)
 - **2026-11-15** — [Repository migration](english-migration-2026-11-15.md)

@@ -1,7 +1,7 @@
 # Coding agents: usage & integration — Flashcards
 Tags: #flashcards #ai-engineering #agents #coding-agents #development #llm
 Verified on: 30 September 2026 — This factsheet lists products, versions or regulatory texts that are evolving quickly.
-<!-- summary: ACI (SWE-agent), test-driven loop, `CLAUDE.md` and `AGENTS.md`, plan mode, worktrees and subagents, context management, headless mode, SWE-bench and its limits, tasks to delegate, provision measurement, patch independent testing, change location, patch proof. -->
+<!-- summary: ACI (SWE-agent), test-driven loop, `CLAUDE.md` and `AGENTS.md`, plan mode, worktrees and subagents, context management, headless mode, SWE-bench and its limits, tasks to delegate, provision measurement, patch independent testing, change location, patch proof, initializer and coding sessions for long projects. -->
 
 
 What is a code agent? <!--anki:7773506d63697b387b3d-->
@@ -135,6 +135,16 @@ The test must observe the external contract or invariant concerned, without copy
 
 ---
 
+How can a harness keep a coding agent productive across many sessions of a long project? <!--anki:3239393336376632316230613461653161663131386239363535653133663433-->
+?
+Anthropic describes a two-part harness:
+1. An **initializer** session writes a JSON feature list with every feature marked failing, an `init.sh` script that starts the environment, a progress file and a first git commit.
+2. Each **coding** session reads the progress file and `git log`, runs `init.sh` and a basic end-to-end test, picks **one** failing feature, implements and tests it as a user would, then commits and updates the progress file.
+
+The repository, not the context window, carries the state, and every session ends clean. JSON resists casual rewriting better than prose, and end-to-end tests catch features marked done too early.
+
+---
+
 ## Scenarios
 
 Scenario: your team adopts a code agent, but the PRs produced are huge, mix several topics and the reviewers approve them without reading them. What do you put in place? <!--anki:7451417a4e705a693771-->
@@ -165,6 +175,7 @@ Scenario: you want the code agent to update every week the dependencies of about
 
 - [SWE-agent — project documentation](https://swe-agent.com/latest/)
 - [Anthropic — security and permissions of Claude Code](https://code.claude.com/docs/en/security)
+- Supplement of 14 December 2026 — multi-session harness: [Anthropic — Effective harnesses for long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents).
 
 ## Connections
 - [[34-harness-plugins|Harness & plugins]] — the tool that runs the loop

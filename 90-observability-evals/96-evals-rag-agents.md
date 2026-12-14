@@ -1,6 +1,6 @@
 # Evaluation of RAG & agents — Flashcards
 Tags: #flashcards #ai-engineering #evals #rag #agents #llm
-<!-- summary: retrieval and generation, precision@k, recall@k and MRR calculations, nDCG, faithfulness or accuracy, oracle context, synthetic datasets, result or trajectory, eval environments, pass^k and efficiency; citation coverage, support calculation, counterfactual tests, external effects verification, minimal evidence, context pollution, annotations required per metric, RAGAS definitions (rank-weighted context precision, context recall against the reference, context relevance, answer relevancy, answer correctness), hit@k or recall@k, NaN scores, agreement with human annotators. -->
+<!-- summary: retrieval and generation, precision@k, recall@k and MRR calculations, nDCG, faithfulness or accuracy, oracle context, synthetic datasets, result or trajectory, eval environments, pass^k and efficiency; citation coverage, support calculation, counterfactual tests, external effects verification, minimal evidence, context pollution, annotations required per metric, RAGAS definitions (rank-weighted context precision, context recall against the reference, context relevance, answer relevancy, answer correctness), hit@k or recall@k, NaN scores, agreement with human annotators, AST versus executable tool-call evaluation, METR 50% time horizon and its extrapolation, progress rate on long tasks. -->
 
 
 How do you split the evaluation of a RAG? <!--anki:486239767d48454b594b-->
@@ -293,6 +293,46 @@ This validates the ranking of **contrasted pairs**, in English, with gpt-3.5-tur
 
 ---
 
+Do not confuse: AST matching and executable evaluation of tool calls? <!--anki:6431656532303034393036303438363362623432333532666262383632373165-->
+?
+- **AST matching**: parse the generated call and compare the function name, required arguments and allowed values with a list of acceptable answers. It is cheap and deterministic, but rejects equivalent calls nobody listed, such as another valid date format.
+- **Executable evaluation**: run the call against a real or simulated API and check the result or the resulting state. It accepts equivalent calls, but needs a sandbox and stable data.
+
+The Berkeley Function Calling Leaderboard uses both. Combine them: AST checks in CI for fast regressions, execution for semantics, and final-state checks for multi-step tasks.
+
+---
+
+What is METR's 50% time horizon for AI agents? <!--anki:6635376138633366373637623436623739646535373636633737323466303866-->
+?
+The **50% time horizon** is the length of task, measured in **human expert time**, that an agent completes with 50% probability. METR times skilled humans on software and research tasks, runs the agent on the same tasks, and fits a logistic curve of success against the logarithm of human time:
+```text
+success = σ(β × (log h − log t_task))   horizon = h where success = 0.5
+```
+METR measured a doubling roughly every 7 months between 2019 and 2025. The horizon summarizes one task suite at one reliability level: it is not how long an agent can work unattended, and an 80% threshold gives a much shorter horizon.
+
+---
+
+Calculation: an agent has a 50% time horizon of 1 hour on a task suite, and the horizon doubles every 7 months. What does naive extrapolation give after 21 and 42 months, and why be careful? <!--anki:6561383036626233383635623432353662383237393035323634386165303033-->
+?
+```text
+21 months = 3 doublings → 1 × 2³ = 8 hours
+42 months = 6 doublings → 1 × 2⁶ = 64 hours
+```
+The extrapolation assumes that the trend continues, that the suite represents your tasks and that 50% success is acceptable. A 64-hour horizon still means half of such tasks fail, while your workflow may need 95% with recovery. Messier, less specified tasks than benchmark ones also lower success. Use the trend for planning ranges, then measure on your own tasks at the reliability you need.
+
+---
+
+Why report partial progress in addition to binary success on long agent tasks? <!--anki:3564303439333861303538373430636438626263633736333635636233386532-->
+?
+On long tasks, binary success hides **where** agents fail: two agents at 20% success may stop at step 2 or at step 9 of 10. A **progress rate** credits verified subgoals, such as "bug reproduced", "fix applied" and "tests pass":
+```text
+agent A: success 20%, mean subgoals reached 3.1 / 10
+agent B: success 20%, mean subgoals reached 7.8 / 10
+```
+Progress guides debugging and shows improvement before success moves. Keep success as the headline: partial credit must not reward unsafe or useless partial work. Check subgoals on the environment, never from the agent's own claims.
+
+---
+
 ## Scenarios
 
 Scenario: your RAG displays 62% of answers deemed correct, and the team wants to change generation model. How do you check that it is the right lever? <!--anki:4f663b6b4b4a55712b34-->
@@ -355,6 +395,18 @@ Scenario: your RAGAS dashboard shows a Context Precision of 0.94 and a Faithfuln
 
 ---
 
+Scenario: a vendor says its agent handles "multi-hour tasks" because its METR-style 50% time horizon is 4 hours. Your team wants to delegate 2-hour database migrations to it. What do you check? <!--anki:3862396166373036306364323439373638306135386639323333336336336666-->
+?
+1. **Read the definition**: at a 50% horizon, half of such tasks fail on the vendor's suite.
+2. **Compare the tasks**: benchmark tasks are well specified and self-contained; your migrations involve permissions, legacy data and irreversible effects.
+3. **Set your own target**: success rate, recoverability and the cost of a failed migration.
+4. **Measure on your tasks** in a sandbox, with repeated trials, pass^k and final-state checks.
+5. **Plan supervision**: dry runs, checkpoints and human approval before irreversible steps.
+
+**Trap**: reading a time horizon as the duration an agent can safely work unattended.
+
+---
+
 ## Sources
 
 - [Liu et al. — citation support and coverage](https://arxiv.org/abs/2304.09848)
@@ -367,6 +419,10 @@ Scenario: your RAGAS dashboard shows a Context Precision of 0.94 and a Faithfuln
 - [Es et al. — RAGAs, EACL 2024: WikiEval and agreement with annotators](https://aclanthology.org/2024.eacl-demo.16/)
 - [ir_measures — success@k and the TREC convention for recall@k](https://github.com/terrierteam/ir_measures/blob/cbd73f5dd8013f30deb41581e2c66596cd0db84f/ir_measures/measures/success.py)
 - [LlamaIndex — hit rate and MRR, granular variants](https://github.com/run-llama/llama_index/blob/99d7433f6f71888951379ccca9294e272442c832/llama-index-core/llama_index/core/evaluation/retrieval/metrics.py)
+- Supplement of 14 December 2026 — tool-call scoring, time horizons and partial progress:
+  - [Patil et al. — Berkeley Function Calling Leaderboard: AST and executable evaluation](https://proceedings.mlr.press/v267/patil25a.html)
+  - [Kwa et al. (METR) — Measuring AI ability to complete long tasks](https://arxiv.org/abs/2503.14499)
+  - [Ma et al. — AgentBoard: progress rate for multi-turn agents](https://arxiv.org/abs/2401.13178)
 
 ## Connections
 - [[20-010-rag-permissions-versions|RAG: rights & versions]] — test for applicable withdrawals, access restrictions and evidence

@@ -1,6 +1,6 @@
 # Evaluating LLM outputs & responses — Flashcards
 Tags: #flashcards #ai-engineering #evals #responses #quality #llm
-<!-- summary: grid by dimension, accuracy and completeness, relevance and guidance, multiple references, standardization, BLUE and RED, BERTScore, summaries, numerical responses, blocking criteria and aggregation by affirmation, validation of affirmations and style, numerical tolerance, weighted coverage, empty fields, extracted list, unparsable outputs. -->
+<!-- summary: grid by dimension, accuracy and completeness, relevance and guidance, multiple references, standardization, BLUE and RED, BERTScore, summaries, numerical responses, blocking criteria and aggregation by affirmation, validation of affirmations and style, numerical tolerance, weighted coverage, empty fields, extracted list, unparsable outputs, FActScore atomic precision, F1@K factual recall, IFEval prompt and instruction levels, SQuAD exact match and token F1, chrF and COMET for translation. -->
 
 
 How to define a grid for evaluating a LLM response? <!--anki:6631303738646665313965663463613262386165393030353031373061313738-->
@@ -162,6 +162,60 @@ Report **85.5%** as the main score: an unreadable output is a system failure. Th
 
 ---
 
+How does FActScore measure the factual precision of a long-form answer? <!--anki:3633636638386132303932663462386138333033353439336465383766373864-->
+?
+**FActScore** splits a generated text into **atomic facts**, short statements that each carry one piece of information. It checks each fact against a knowledge source and reports the fraction supported:
+```text
+biography with 20 atomic facts, 15 supported by the source → FActScore = 0.75
+```
+It measures **precision**, not completeness: an answer with three safe facts can score 1.0. Results depend on the fact splitter, the source and the verifier, often an LLM with retrieval; a true fact absent from the source counts as unsupported. Report these choices, and spot-check facts marked unsupported.
+
+---
+
+Calculation: a long answer contains 15 supported and 5 unsupported facts. What are its precision, recall and F1@K, as defined for SAFE, with K = 20 and with K = 10? <!--anki:3832333334326634373665373439386239663561346237663464386465613661-->
+?
+**F1@K** adds a recall term to factual precision; K is the number of supported facts a user would want:
+```text
+precision = S / (S + N) = 15 / 20 = 0.75
+K = 20: recall = min(S / K, 1) = 0.75 → F1@20 = 0.75
+K = 10: recall = min(15 / 10, 1) = 1  → F1@10 = 2 × 0.75 × 1 / 1.75 ≈ 0.857
+```
+The same answer scores higher when fewer facts are expected, and F1@K is zero when no fact is supported. Choose K from the product need, such as a short summary or an exhaustive report, and keep it fixed across comparisons.
+
+---
+
+Calculation: three IFEval-style prompts carry 2, 3 and 1 verifiable instructions; the model satisfies 2 of 2, 2 of 3 and 0 of 1. What are the prompt-level and instruction-level accuracies? <!--anki:3862323837333930653264633461393462343237373461396237353430626533-->
+?
+```text
+prompt-level      = prompts with all instructions met / prompts = 1 / 3 ≈ 33%
+instruction-level = instructions met / instructions            = 4 / 6 ≈ 67%
+```
+The two levels answer different questions: can the model meet a whole request, and how often does it meet a single constraint. IFEval also reports a **strict** and a **loose** variant of each. Loose accepts a response if it passes after removing markdown emphasis or its first or last line, so a polite preamble does not fail a format check. State the level and variant, and report results per instruction type.
+
+---
+
+Calculation: for the reference answer "Eiffel Tower", a model answers "The Eiffel Tower in Paris." What are exact match and token F1 after SQuAD-style normalization? <!--anki:3335636361646139316534643466373339346565666139643965626637646662-->
+?
+The normalization lowercases, removes punctuation and articles, then splits on spaces:
+```text
+prediction: eiffel tower in paris   (4 tokens)
+reference:  eiffel tower            (2 tokens)
+exact match = 0
+precision = 2/4 = 0.5; recall = 2/2 = 1; F1 = 2 × 0.5 × 1 / 1.5 ≈ 0.67
+```
+Token F1 gives partial credit for overlap. It also penalizes correct extra context and rewards wrong answers that share words with the reference. With several references, keep the best score. These metrics suit short extractive answers, not explanations.
+
+---
+
+When should a translation be scored with chrF or COMET rather than BLEU? <!--anki:3134616132643234303833303431313139316132656233663535343764656334-->
+?
+- **chrF** compares **character n-grams** with an F-score weighted toward recall. It handles rich morphology, compounds and tokenization differences better than word-level BLEU, and needs no model.
+- **COMET** is a **neural metric** trained on human quality judgments. It reads the source, the hypothesis and the reference, and correlates better with human ratings than lexical overlap.
+
+Use chrF as a cheap, reproducible baseline and COMET to rank close systems, reporting the exact model version. Both rely on references and can miss a critical error such as a dropped negation or a wrong number; add targeted checks for those.
+
+---
+
 ## Scenarios
 
 Scenario: a new summary takes more of the words in the reference and gets a better RED, but reverses the due date. How do you decide if it is better? <!--anki:6366633431363630303137303434386362636462646433383031326337323335-->
@@ -207,6 +261,11 @@ Scenario: the contract imposes an amount in euros. An exact match rejects "1 €
 - [Zhang et al. — BERTScore and limits on factual errors](https://arxiv.org/abs/1904.09675)
 - [Zhou et al. — IFEval and verifiable instructions](https://arxiv.org/abs/2311.07911)
 - [Min et al. — FactScore and atomic precision](https://arxiv.org/abs/2305.14251)
+- Supplement of 14 December 2026 — factual precision and recall, instruction-following levels, extractive and translation metrics:
+  - [Wei et al. — Long-form factuality, SAFE and F1@K](https://arxiv.org/abs/2403.18802)
+  - [Rajpurkar et al. — SQuAD exact match and token F1](https://arxiv.org/abs/1606.05250)
+  - [Popović — chrF: character n-gram F-score](https://aclanthology.org/W15-3049/)
+  - [Rei et al. — COMET: neural translation evaluation](https://arxiv.org/abs/2009.09025)
 
 ## Connections
 - [[94-evals-methodology|Evaluation methodology]] — games, criteria, references and decisions

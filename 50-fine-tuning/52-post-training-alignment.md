@@ -1,7 +1,7 @@
 # Post-training & RL alignment — Flashcards
 Tags: #flashcards #ai-engineering #fine-tuning #alignment #rlhf #reinforcement-learning #llm
 Verified on: 17 November 2026 — Algorithm definitions and implementation distinctions reviewed against the sources below.
-<!-- summary: RLHF and RLAIF feedback, token-level policies, policy gradients, reward models and critics, advantages, PPO clipping, rollout versus reference policy, KL estimators, action masks, GRPO normalization and zero-variance groups, DPO loss and worked calculations, preference data, reward hacking, alignment tax and release criteria. -->
+<!-- summary: RLHF and RLAIF feedback, token-level policies, policy gradients, reward models and critics, advantages, PPO clipping, rollout versus reference policy, KL estimators, action masks, GRPO normalization and zero-variance groups, DPO loss and worked calculations, preference data, reward hacking, alignment tax and release criteria, DAPO clip-higher and dynamic sampling, Dr. GRPO normalization biases, GSPO sequence-level ratios. -->
 
 
 ## Objectives and feedback
@@ -237,6 +237,44 @@ Log per-prompt variance, zero-variance groups and component rewards. A single me
 
 ---
 
+What do DAPO's four changes to GRPO address? <!--anki:6362653664313533656365303439636639386632386237653861396130613936-->
+?
+**DAPO** targets failure modes of long reasoning RL:
+- **Clip-higher**: decoupled clipping, such as ε_low = 0.2 and ε_high = 0.28, lets low-probability tokens grow and slows entropy collapse.
+- **Dynamic sampling**: drop prompts whose group is all correct or all wrong, which give zero advantage, and refill the batch.
+- **Token-level loss**: average over all tokens of the batch, so tokens of long responses are not down-weighted.
+- **Overlong shaping**: mask truncated samples and softly penalize lengths near the limit, instead of scoring truncation as an ordinary failure.
+
+Each change is a configuration choice to report and ablate, not a guaranteed improvement.
+
+---
+
+What biases does Dr. GRPO remove from the original GRPO objective? <!--anki:6461353835626162633061613439396362363766303538613438613565333664-->
+?
+**Dr. GRPO** drops two normalizations:
+```text
+original: A_i = (r_i − mean(r)) / std(r); loss of response i divided by |o_i|
+Dr. GRPO: A_i =  r_i − mean(r);           no division by response length
+```
+- Dividing by **response length** shrinks the per-token penalty of long **wrong** answers, so failures drift longer.
+- Dividing by the **group standard deviation** overweights prompts whose rewards barely vary, those almost always solved or almost always failed.
+
+Its authors keep accuracy while limiting the growth of incorrect responses. When comparing RL runs, report which normalizations were used: "GRPO" names several objectives.
+
+---
+
+Why does GSPO compute importance ratios per sequence rather than per token? <!--anki:3464316130663837623030393433633639666337393962656663633230376665-->
+?
+GRPO applies a **token-level** importance ratio `π_θ(y_t) / π_old(y_t)` and clips it per token, while the reward belongs to the **whole sequence**. Per-token ratios are noisy, and the noise accumulates over long responses, which can destabilize training.
+
+**GSPO** uses one length-normalized ratio per response and clips whole responses:
+```text
+s_i = (π_θ(y_i | x) / π_old(y_i | x))^(1 / |y_i|)
+```
+The unit of optimization then matches the unit of reward. Its authors report more stable RL on MoE models, where token ratios also fluctuate with expert routing, without the routing-replay workaround that GRPO needed.
+
+---
+
 What does DPO change compared with a classic RLHF pipeline? <!--anki:506a3b4d5e7d4e4b737a-->
 ?
 **Direct Preference Optimization** trains directly on chosen/rejected response pairs using a preference loss relative to a reference policy. Standard offline DPO does not require a separately trained reward model or an online rollout-and-RL loop.
@@ -435,6 +473,7 @@ Review of 17 November 2026: conceptual and mathematical alignment review. Worked
 - [Bai et al. — Constitutional AI](https://arxiv.org/abs/2212.08073).
 - [Qi et al. — alignment regressions after downstream fine-tuning](https://arxiv.org/abs/2310.03693).
 - [Hugging Face TRL — GRPO implementation, reward scaling and loss variants](https://huggingface.co/docs/trl/main/en/grpo_trainer). Implementation defaults can change; record the package version and explicit configuration for an experiment.
+- Supplement of 14 December 2026 — GRPO variants: [Yu et al. — DAPO](https://arxiv.org/abs/2503.14476) · [Liu et al. — Understanding R1-Zero-like training (Dr. GRPO)](https://arxiv.org/abs/2503.20783) · [Zheng et al. — Group Sequence Policy Optimization](https://arxiv.org/abs/2507.18071). Clipping values are the papers' settings, not defaults to copy.
 
 ## Connections
 - [[51-fine-tuning-adaptation|Fine-tuning & adaptation]] — SFT, LoRA, DPO in brief

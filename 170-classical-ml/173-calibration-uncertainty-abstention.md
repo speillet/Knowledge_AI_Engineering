@@ -1,6 +1,6 @@
 # Calibration, uncertainty & abstention — Flashcards
 Tags: #flashcards #ai-engineering #classical-ml #calibration #uncertainty
-<!-- summary: discrimination and calibration, Brier score, separate calibrator, temperature scaling, uncertainties, risk-coverage, compliant prediction, cost of decision with review and human errors, limits of an aggregated CDE, calibration after selection, conditional coverage. -->
+<!-- summary: discrimination and calibration, Brier score, separate calibrator, temperature scaling, uncertainties, risk-coverage, compliant prediction, cost of decision with review and human errors, limits of an aggregated CDE, calibration after selection, conditional coverage, semantic entropy over meaning clusters. -->
 
 
 Do not confuse: discrimination and calibration of a classifier? <!--anki:6337616261653836306433623432636261323934336534393832663635306633-->
@@ -165,6 +165,30 @@ Measure large groups and sizes of sets or intervals, and then consider an approp
 
 ---
 
+How does semantic entropy detect confabulations in LLM answers? <!--anki:3565383932396635376637623461616639313730666333636238653739333736-->
+?
+Sample several answers to the same question, **cluster them by meaning** (two answers share a cluster when each entails the other), and compute entropy over clusters rather than over strings:
+```text
+10 samples: 6 "Paris", 3 "It is Paris, France", 1 "Lyon"
+clusters {Paris} 0.9, {Lyon} 0.1 → SE = −(0.9 ln 0.9 + 0.1 ln 0.1) ≈ 0.33 nats
+string entropy over (0.6; 0.3; 0.1)                              ≈ 0.90 nats
+```
+Paraphrases no longer look like disagreement, and high semantic entropy flags arbitrary, inconsistent answers. It costs several generations plus entailment checks, and it misses errors the model repeats consistently. Calibrate the abstention threshold on labeled questions.
+
+---
+
+Calculation: 100 predictions with mean confidence 0.90 are 80% correct, and 300 with mean confidence 0.60 are 62% correct. What is the expected calibration error over these two bins? <!--anki:3034646334396162346564383430613238393966343935653831383533303933-->
+?
+ECE weights each bin's gap between confidence and accuracy by its share of predictions:
+```text
+bin 1: |0.90 − 0.80| = 0.10, weight 100 / 400 = 0.25 → 0.025
+bin 2: |0.60 − 0.62| = 0.02, weight 300 / 400 = 0.75 → 0.015
+ECE = 0.025 + 0.015 = 0.04
+```
+An ECE of 0.04 looks small, yet the confident bin is overconfident by 10 points, exactly where automatic decisions are taken. Report per-bin gaps, the maximum gap and bin counts, and segment by population. The value also depends on the number and placement of bins.
+
+---
+
 ## Scenarios
 
 Scenario: a trusted 95% classifier but is wrong on one case out of four in this range. What do you change? <!--anki:6234383262333736643935613465303538336135323536366232333930313163-->
@@ -217,6 +241,7 @@ Scenario: a calibrated compliant interval on historical customers poorly covers 
 - Supplement of 14 November 2026 — Calibration and validation populations: [scikit-learn — Probability calibration](https://scikit-learn.org/stable/modules/calibration.html).
 
 - Supplement to the 14 November 2026 — Marginal scope of the compliant warranties: [Angelopoulos and Bates — Conformal Prediction](https://arxiv.org/abs/2107.07511).
+- Supplement of 14 December 2026 — meaning-level uncertainty: [Farquhar et al. — Detecting hallucinations using semantic entropy, Nature 2024](https://www.nature.com/articles/s41586-024-07421-0).
 
 ## Connections
 - [[172-ml-validation-metrics|Validation ML]] — Probabilities and Business Thresholds

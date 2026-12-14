@@ -1,7 +1,7 @@
 # MCP — Model Context Protocol — Flashcards
 Tags: #flashcards #ai-engineering #agents #mcp #llm
 Verified on: 25 September 2026 — This factsheet lists products, versions or regulatory texts that are evolving quickly.
-<!-- summary: M×N problem, host, client and server, tools, resources and prompts, stdio and HTTP transport, 2026-07-28 stateless spec, MCP or API REST server, risks, interoperability and historical compatibility tests, protocol and business errors, server identity. -->
+<!-- summary: M×N problem, host, client and server, tools, resources and prompts, stdio and HTTP transport, 2026-07-28 stateless spec, MCP or API REST server, risks, interoperability and historical compatibility tests, protocol and business errors, server identity, servers exposed as code APIs with progressive disclosure. -->
 
 
 What is MCP? <!--anki:516d532139606b765240-->
@@ -124,6 +124,14 @@ Link the selection to an authenticated server, its approved configuration, and i
 
 ---
 
+Why expose MCP servers to an agent as a file tree of code APIs? <!--anki:6137616262353530303063343462313938303134373066656663326135393263-->
+?
+With direct tool calls, every definition is loaded up front and every result passes through the model, even a long document copied from one system to another. **Code execution with MCP** presents each server as a directory of typed functions. The agent lists and reads only the files it needs (progressive disclosure), then writes code that calls them in a sandbox, so data can move between servers without entering its context.
+
+Anthropic's example of copying a meeting transcript into a CRM fell from about 150,000 to 2,000 tokens. The pattern relies on [[32-tool-calling|programmatic tool calling]] and needs a secured sandbox, resource limits and reviewable code.
+
+---
+
 ## Scenarios
 
 Scenario: Each team integrates the internal API into its agents in its own way, and the same Jira connector exists in four versions. What do you propose? <!--anki:436d2a2b63586a323e77-->
@@ -158,6 +166,7 @@ Scenario: your internal MCP server, written before spec 2026-07-28, keeps the st
 - [MCP 2026-07-28 — version and compatibility](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) — targeted deepening of the 12 November 2026; educational examples are built for this review.
 
 - 14 November 2026 — MCP Identity and Trusted Boundaries: [MCP — Security Practices 2026-07-28](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices).
+- Supplement of 14 December 2026 — servers as code APIs: [Anthropic — Code execution with MCP](https://www.anthropic.com/engineering/code-execution-with-mcp). Pattern on the client side; it does not change the protocol version reviewed above.
 
 ## Connections
 - [[32-tool-calling|Tool calling]] — the underlying mechanism

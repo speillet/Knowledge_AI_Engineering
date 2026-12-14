@@ -1,6 +1,6 @@
 # Long context — Flashcards
 Tags: #flashcards #ai-engineering #fundamentals #long-context #llm
-<!-- summary: RoPE extension, lost in the middle, needle in a haystack and RULER, context rot, long context or RAG, cost, serving techniques, output limit, task test, proof reconciliation assessment, evidence position, useful length. -->
+<!-- summary: RoPE extension, lost in the middle, needle in a haystack and RULER, context rot, long context or RAG, cost, serving techniques, output limit, task test, proof reconciliation assessment, evidence position, useful length, DeepSeek Sparse Attention, hybrid linear-attention and state-space architectures. -->
 
 
 What is the context window? <!--anki:6d7324252c743d7a6c7d-->
@@ -103,6 +103,25 @@ Test coverage of decisions, fidelity and exceptions on representative documents.
 
 ---
 
+How does DeepSeek Sparse Attention reduce the cost of long contexts? <!--anki:3236616335343661376264633434323662613561663433336330356137306336-->
+?
+A cheap **lightning indexer** scores the previous tokens for each query, and the main attention reads only the **top-k** of them, 2,048 in DeepSeek-V3.2-Exp, instead of the whole context:
+```text
+L = 131,072 tokens; causal full attention ≈ L² / 2 ≈ 8.6 × 10⁹ query-key pairs
+sparse: L × k = 131,072 × 2,048 ≈ 2.7 × 10⁸ pairs → about 32× fewer
+```
+The indexer still compares each query with all previous tokens, cheaply, so the total cost is not linear, and the full KV cache is kept for selection. Quality depends on the indexer finding the right tokens: evaluate retrieval and multi-hop tasks at your lengths.
+
+---
+
+What do hybrid architectures with linear attention or state-space layers change for long contexts? <!--anki:3163613838303934343762323465643762393965626234363935653465636636-->
+?
+Most layers replace softmax attention with a **fixed-size recurrent state**, such as linear attention, Gated DeltaNet or Mamba layers; a few full attention layers remain, for example one in four. The fixed-size layers keep no growing KV cache, which cuts memory and per-token decode cost on long contexts.
+
+The trade-off is recall: a fixed state compresses the past and can lose exact details, which the remaining attention layers compensate. Serving needs dedicated kernels and state management; [[66-prefix-caching-radix-attention|prefix caching]] and speculative rollback are harder because a recurrent state cannot simply be truncated. Test exact retrieval at long lengths.
+
+---
+
 ## Scenarios
 
 Scenario: a product manager wants to remove the RAG and “put everything in context”, since the model accepts one million tokens. What do you answer? <!--anki:432957427b36502e3f52-->
@@ -132,6 +151,7 @@ Scenario: your contract analysis assistant becomes slow and expensive as soon as
 ## Sources
 
 - 14 November 2026 — Position and context selection: [Liu et al. — Lost in the Middle](https://arxiv.org/abs/2307.03172).
+- Supplement of 14 December 2026 — sparse and hybrid attention: [DeepSeek-AI — DeepSeek-V3.2-Exp and DeepSeek Sparse Attention](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/main/DeepSeek_V3_2.pdf) · [Yang et al. — Gated Delta Networks](https://arxiv.org/abs/2412.06464) · [Gu & Dao — Mamba](https://arxiv.org/abs/2312.00752).
 
 ## Connections
 - [[35-context-engineering|Context engineering]] — manage context budget

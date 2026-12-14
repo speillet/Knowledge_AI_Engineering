@@ -302,4 +302,5 @@ Scenario: your multi-client service shares the same model, and a client is worri
 - [[60-011-inference-capacity-scheduling|Capacity & scheduling]] — connect memory, budgets and payload under load
 - [[60-013-prefill-decode-step-by-step|Prefill & decode step by step]] — track calculated positions, cache and delays
 - [[60-014-inference-parity-validation|Inference parity]] — a path that prompt_logprobs does not exercise
+- [[67-speculative-decoding|Speculative decoding]] — suffix indexes raise the same isolation questions
 - [[00-moc-ai-engineering|MOC AI Engineering]]

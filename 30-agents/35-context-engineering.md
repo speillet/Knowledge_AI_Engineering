@@ -1,6 +1,6 @@
 # Context engineering — Flashcards
 Tags: #flashcards #ai-engineering #agents #context-engineering #llm
-<!-- summary: context as budget, context rot, compaction, sub-agents, prompt caching, context loaded as needed (just-in-time), compaction invariants, context selection, reserve budget. -->
+<!-- summary: context as budget, context rot, compaction, sub-agents, prompt caching, context loaded as needed (just-in-time), compaction invariants, context selection, reserve budget, tool-result clearing versus compaction, clearing calculation, todo-list recitation, masking tools without changing the prefix. -->
 
 
 What is context engineering? <!--anki:6d7964697b53773a6a7e-->
@@ -137,6 +137,41 @@ A result of 12,000 tokens therefore requires pagination, selection or compaction
 
 ---
 
+Do not confuse: clearing old tool results and compacting an agent's context? <!--anki:6162306534616261316162363435666161333633343033646338306238316266-->
+?
+- **Tool-result clearing** removes the content of old tool results once the context passes a threshold, usually keeping the last few and a placeholder saying what was removed. Messages and decisions stay verbatim.
+- **Compaction** rewrites the history into a summary: everything gets shorter, but details are lost and a hypothesis can turn into a fact.
+
+Clearing is cheaper and safer when bulky observations dominate, as in search or file reading, because the agent can call the tool again. Anthropic reported 84% fewer tokens in a 100-turn web-search evaluation with automatic clearing. Both invalidate the prompt cache from the first changed token.
+
+---
+
+Calculation: an agent makes 40 tool calls averaging 3,000 tokens of results, plus 20,000 tokens of instructions and dialogue. How much context is used at the end if all results are kept, and if only the last 5 are kept, each cleared result leaving a 50-token placeholder? <!--anki:6234633831363634363865313437316361313530633836376337663864366463-->
+?
+```text
+keep all:     20,000 + 40 × 3,000           = 140,000 tokens
+keep last 5:  20,000 + 5 × 3,000 + 35 × 50  =  36,750 tokens → about 74% less
+```
+The saving grows with the number of calls; the cost is fetching again any cleared result that becomes relevant. Exclude results that must stay visible, such as the current plan or a memory file, and check on evaluation tasks that answers needing old results still succeed.
+
+---
+
+Why does an agent rewrite its todo list near the end of its context during a long task? <!--anki:3135303431326662326363353437336138653139646430316636616663306361-->
+?
+In a long loop, the original goal sits far back in the context, behind dozens of tool results, where models attend to it less reliably. Rewriting a short **todo list or plan** after each step **recites** the objectives into the most recent tokens, where they weigh most on the next action.
+
+The list also gives the harness and the user a checkable progress state. Keep it short and factual, mark completed items with evidence, and avoid regenerating a long plan every turn: it consumes tokens and can drift. Check on long tasks that goal drift actually decreases.
+
+---
+
+Why mask unavailable tools instead of removing their definitions in the middle of an agent task? <!--anki:3265336539376563623338393437393039303462346238376365623730653332-->
+?
+Tool definitions usually sit near the start of the prompt. Removing or adding one mid-task changes that prefix, which **invalidates the prompt and KV cache** for everything after it, and earlier turns may refer to tools that are no longer defined, which confuses the model.
+
+Instead, keep definitions stable and restrict choices at decode time: constrain the next tool name with a [[63-guided-generation|grammar or logit mask]], or prefill a prefix shared by the allowed tools, such as `browser_`. The harness must still enforce permissions at execution: masking shapes the model's choice, it does not authorize anything.
+
+---
+
 ## Scenarios
 
 Scenario: your support agent gives good answers at the beginning of conversations, then degrades and contradicts itself after an hour. What do you do? <!--anki:463a55674e31642c4634-->
@@ -180,6 +215,8 @@ Scenario: your agent needs to analyze 300 pages of technical documentation to an
 - [Anthropic — Context Management and Agent Compaction](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) — targeted deepening of the 12 November 2026; educational examples are built for this review.
 
 - 14 November 2026 — Position and context selection: [Liu et al. — Lost in the Middle](https://arxiv.org/abs/2307.03172).
+- Supplement of 14 December 2026 — automatic tool-result clearing and file-based memory: [Anthropic — Managing context on the Claude Developer Platform](https://claude.com/resources/articles/context-management).
+- Supplement of 14 December 2026 — recitation and tool masking: [Manus — Context engineering for AI agents](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus).
 
 ## Connections
 - [[11-advanced-prompt-engineering|Prompt engineering]] — the prompt in its global budget
