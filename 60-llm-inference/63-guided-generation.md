@@ -227,4 +227,5 @@ Scenario: your invoice extraction always returns a compliant JSON, but the accou
 - [[146-model-selection|Choice of models]] — criteria, benchmarks and migration
 - [[60-014-inference-parity-validation|Inference parity]] — replaying schemas after a backend change
 - [[138-reasoning-models|Reasoning models]] — reasoning that exhausts the budget before the constrained output
+- [[67-speculative-decoding|Speculative decoding]] — apply the same grammar to drafting and verification
 - [[00-moc-ai-engineering|MOC AI Engineering]]

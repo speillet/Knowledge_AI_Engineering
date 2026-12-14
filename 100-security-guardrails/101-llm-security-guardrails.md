@@ -1,7 +1,7 @@
 # LLM security & guardrails — Flashcards
 Tags: #flashcards #ai-engineering #security #guardrails #llm
 Verified on: 25 September 2026 — global date preserved; targeted review of 13 November 2026 detailed in Sources.
-<!-- summary: OWASP Top 10 LLM 2026, exposure of the hidden context and change of identifiers, direct or indirect injection, “lethal trifecta”, exfiltration, excessive agency, guardrails (Llama Guard, NeMo Guardrails), red teaming, false positive injection detectors, fail-open, cost of false positives. -->
+<!-- summary: OWASP Top 10 LLM 2026, exposure of the hidden context and change of identifiers, direct or indirect injection, “lethal trifecta”, exfiltration, excessive agency, guardrails (Llama Guard, NeMo Guardrails), red teaming, false positive injection detectors, fail-open, cost of false positives, attack success rate with over-refusal, ASR at k attempts. -->
 
 
 What is the OWASP Top 10 for LLM applications? <!--anki:632c333a387a5244477d-->
@@ -150,6 +150,23 @@ Despite good sensitivity, the majority of alerts are false in this traffic. Sizi
 
 ---
 
+Why must an attack success rate be reported together with an over-refusal rate? <!--anki:6331326136323461343934333436313438633437396231366565313737376165-->
+?
+The **attack success rate (ASR)** is the share of attack attempts that reach their objective, such as harmful content or a forbidden tool call, judged against a defined criterion. A guardrail can lower it trivially by refusing more: blocking every message gives 0% ASR.
+
+Also report the **over-refusal rate** on benign but borderline prompts, such as a defender's security question or a medication dosage question, with the task success rate. Compare configurations on both axes, with fixed attack sets, judges and numbers of attempts. Adaptive attacks written against the new defense often raise the ASR measured on a static set.
+
+---
+
+Calculation: a jailbreak succeeds on 5% of independent attempts against your assistant. What is the probability that an attacker trying 20 variants succeeds at least once? <!--anki:6263623365643162313135353435643738306465633366366439366633326161-->
+?
+```text
+P(at least one success) = 1 − (1 − 0.05)^20 = 1 − 0.95^20 ≈ 0.64
+```
+A single-attempt ASR understates the risk from a persistent attacker: under independence, 64% of attackers willing to try 20 variants get through. Real attempts are not independent, and adaptive attackers learn from each refusal, which can raise the risk further. Report **ASR at k attempts** for realistic k, limit attempts with rate limits and abuse detection, and design the system so that one successful jailbreak cannot trigger an irreversible action.
+
+---
+
 ## Scenarios
 
 Scenario: your internal RAG chatbot responds to an intern by quoting a confidential HR document on salaries. The team proposes to add to the system prompt "never disclose confidential information". What do you do? <!--anki:4d6a31404a49703625-->
@@ -185,6 +202,7 @@ Targeted review of 13 November 2026: affirmations specified in this pass; other 
 
 - [OWASP — Top 10 LLM, 2026 Edition](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/) — Official PDF accessed; the historical index `/llm-top-10/` still displays the 2025 edition.
 - [OWASP — PDF 2026](https://genai.owasp.org/download/56857/) — numbers, labels and perimeter changes.
+- Supplement of 14 December 2026 — attack success and over-refusal: [Mazeika et al. — HarmBench](https://arxiv.org/abs/2402.04249) · [Röttger et al. — XSTest: exaggerated safety](https://arxiv.org/abs/2308.01263).
 
 ## Connections
 - [[22-advanced-rag|Advanced RAG]] — injection via documents, ACL

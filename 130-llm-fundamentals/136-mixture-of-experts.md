@@ -162,4 +162,5 @@ Scenario: for a low traffic internal service on a single GPU, we offer you a rec
 - [[12-kubernetes-gpu-inference|Kubernetes GPU & inference]] — deploy to multiple GPUs
 - [[121-inference-costs|Inference costs]] — memory vs compute
 - [[60-011-inference-capacity-scheduling|Capacity & scheduling]] — connect memory, budgets and payload under load
+- [[67-speculative-decoding|Speculative decoding]] — verification activates more experts than one decode step
 - [[00-moc-ai-engineering|MOC AI Engineering]]

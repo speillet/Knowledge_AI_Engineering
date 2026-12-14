@@ -151,4 +151,5 @@ Scenario: to save time, a colleague offers to generate 50,000 synthetic examples
 - [[55-agentic-rl|Agentic RL]] — SFT on successful tracks
 - [[12-automatic-prompt-optimization|Automatic optimization of prompts]] — let a metric choose the formulation
 - [[164-local-edge-llm|Local LLM & Edge]] — run a model locally
+- [[67-speculative-decoding|Speculative decoding]] — distill a draft that imitates the target
 - [[00-moc-ai-engineering|MOC AI Engineering]]

@@ -1,6 +1,6 @@
 # Probability & sampling — Flashcards
 Tags: #flashcards #ai-engineering #inference #sampling #probabilities #llm
-<!-- summary: logits, temperature, greedy, top-k, top-p and min-p, conditional probabilities, logprobs, perplexity, renormalization exercises, sampling and confidence limits, class scores at several tokens, entropy, order of filters. -->
+<!-- summary: logits, temperature, greedy, top-k, top-p and min-p, conditional probabilities, logprobs, perplexity, renormalization exercises, sampling and confidence limits, class scores at several tokens, entropy, order of filters, bits per byte across tokenizers. -->
 
 
 What does a LLM produce at each generation step? <!--anki:7a6f51326e26623f245b-->
@@ -176,6 +176,18 @@ Why can the application order of temperature, top-k and top-p change the samplin
 The temperature changes the relative probabilities; **top-p chooses a set according to their cumulative mass**. Applying top-p before or after this transformation can therefore retain different tokens.
 
 Renormalizations and penalties add other dependencies to the order. To replicate an experiment, keep the actual engine pipeline, not just the parameter values. Two APIs accepting the same settings names do not guarantee an identical distribution.
+
+---
+
+Why compare language models with bits per byte rather than perplexity when their tokenizers differ? <!--anki:6666366637343536656233343466343361303765363463336532356337333636-->
+?
+Perplexity averages the loss **per token**, and tokenizers cut the same text into different numbers of tokens. Dividing the total loss by the **bytes** of text gives a tokenizer-independent measure:
+```text
+same 4,000-byte text, losses in nats
+A: 1,000 tokens × 2.0 = 2,000 → perplexity e^2.0 ≈ 7.4;  BPB = 2,000 / (4,000 × ln 2) ≈ 0.72
+B:   800 tokens × 2.4 = 1,920 → perplexity e^2.4 ≈ 11.0; BPB = 1,920 / (4,000 × ln 2) ≈ 0.69
+```
+B looks worse by perplexity but predicts the text better. Compare on the same text, with the same preprocessing and the same treatment of special tokens.
 
 ---
 

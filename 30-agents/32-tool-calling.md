@@ -1,6 +1,6 @@
 # Tool calling — Flashcards
 Tags: #flashcards #ai-engineering #agents #tool-calling #llm
-<!-- summary: tool definition, controlled parallel calls, tool calling or MCP, validation of arguments, errors and timeouts, operation statuses, pagination and cost of schemas, separation proposal and execution, voluminous results, writing preconditions, schema guarantees by tool_choice in vLLM. -->
+<!-- summary: tool definition, controlled parallel calls, tool calling or MCP, validation of arguments, errors and timeouts, operation statuses, pagination and cost of schemas, separation proposal and execution, voluminous results, writing preconditions, schema guarantees by tool_choice in vLLM, tool search and deferred loading, programmatic tool calling, definition-token calculation. -->
 
 
 What is tool calling (function calling)? <!--anki:4c434c62492628352f4a-->
@@ -171,6 +171,37 @@ On recent Mistral models in the official format, even a forced call is not guara
 
 ---
 
+What is tool search with deferred loading for agents? <!--anki:3130396633313965396533373466363661636636376435333866336563376635-->
+?
+Instead of sending every tool definition with every call, the harness marks most tools as **deferred**. The model initially sees a search tool and a few frequent tools; when it needs a capability, it searches the catalog by name or description, and only the matching definitions are loaded into context.
+
+Anthropic reported a drop from about 77,000 to 8,700 tokens of definitions for a large MCP setup, together with better tool selection on its MCP evaluations. The costs are an extra search step and a dependency on good names and descriptions: a tool the search cannot find is a tool the agent cannot use. Evaluate search recall on real tasks.
+
+---
+
+What is programmatic tool calling? <!--anki:3834646533376139316535353430383339353865376531303637666434393366-->
+?
+The model writes **code** that calls tools; the code runs in a sandbox and only its final output returns to the context. Loops, filtering and aggregation over many tool results then happen in code, and intermediate results never enter the model's window:
+```python
+rows = [get_expenses(user) for user in team]           # tool calls inside code
+over = [r for r in rows if r.total > budget[r.user]]   # filtered in the sandbox
+print(summarize(over))                                 # only this reaches the model
+```
+Anthropic reported 37% fewer tokens on complex research tasks. It requires a secure sandbox, tools that are safe to call from code, and limits on loops, time and side effects.
+
+---
+
+Calculation: an agent exposes 120 tools of about 450 tokens each and makes 30 model calls per task. With deferred loading, it keeps 4 tools plus a 500-token search tool and discovers 6 more tools. How many definition tokens per task, compared with full loading? <!--anki:3832313135306261383230323463383939343434396438613661636337353662-->
+?
+```text
+full loading:  120 × 450 = 54,000 per call × 30 calls = 1,620,000 tokens
+deferred:      4 × 450 + 500 = 2,300 per call, + 6 × 450 = 2,700 once discovered
+upper bound:   (2,300 + 2,700) × 30 = 150,000 tokens → about 91% less
+```
+At every call, about 49,000 more tokens of the window remain for the task. Prompt caching lowers the price of repeated definitions but not the space they occupy or their distracting effect. Check how the harness inserts discovered definitions: changing the tool list at the start of the prompt invalidates the cache.
+
+---
+
 ## Scenarios
 
 Scenario: your agent has 40 tools and often gets the wrong tool or invents parameters. How do you improve the situation? <!--anki:45503a33472d5921333f-->
@@ -216,6 +247,7 @@ Scenario: an agent claims that a customer has no outstanding invoices after read
 - [Anthropic — define tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)
 - [Anthropic — design results and evaluate tools](https://www.anthropic.com/engineering/writing-tools-for-agents)
 - Supplement of 15 November 2026 — [vLLM — `tool_choice`, `strict` and `--tool-strict-level`](https://github.com/vllm-project/vllm/blob/bb23c0a81779ba733923a7dab9b840b4e533f6a5/docs/features/tool_calling.md)
+- Supplement of 14 December 2026 — tool search and programmatic tool calling: [Anthropic — Advanced tool use](https://www.anthropic.com/engineering/advanced-tool-use) · [Claude docs — Tool search tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) · [Claude docs — Programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling). Token figures are the vendor's reported examples.
 
 ## Connections
 - [[31-agent-fundamentals|Agents]] — the loop that consumes the tools

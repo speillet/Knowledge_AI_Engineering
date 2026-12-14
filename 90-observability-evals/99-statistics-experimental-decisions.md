@@ -1,6 +1,6 @@
 # Statistics for AI decisions — Flashcards
 Tags: #flashcards #ai-engineering #evals #statistics #experimentation
-<!-- summary: Useful effect and significance, p-value, confidence interval, matched comparison, independent unit, zero failure, multiple tests, power, causality, selection bias and sample mismatch ratio, opportunistic stop and sequential tests, Simpson's paradox, observation dependency. -->
+<!-- summary: Useful effect and significance, p-value, confidence interval, matched comparison, independent unit, zero failure, multiple tests, power, causality, selection bias and sample mismatch ratio, opportunistic stop and sequential tests, Simpson's paradox, observation dependency, standard deviation versus standard error, Wilson interval, design effect and clustered errors, McNemar test, CUPED, Holm and Benjamini–Hochberg corrections. -->
 
 
 Do not confuse: Statistical significance and practical importance? <!--anki:6261623137333138643566323438393961653766356166626633366465653635-->
@@ -127,6 +127,85 @@ Separate training and testing by document or source when appropriate, and use an
 
 ---
 
+Do not confuse: standard deviation and standard error of an eval score? <!--anki:6531623539616336356230643439326661343731356230373438613935613637-->
+?
+- **Standard deviation**: spread of individual item scores; it does not shrink when you add items.
+- **Standard error**: uncertainty of the **mean** score; for independent items, `SE = SD / √n`.
+
+For a pass rate p on n items, `SE = √(p(1 − p) / n)`: 80% on 400 items gives `SE = 0.02`, roughly ±4 points at 95%. Halving the uncertainty requires four times more items. Report a standard error or interval with every eval score; stochastic outputs add the variance of resampling each answer, and grouped items need clustered errors.
+
+---
+
+Calculation: an agent passes 18 of 20 tasks. What 95% interval does the normal approximation give, what does the Wilson interval give, and which should you report? <!--anki:3065383764393633363234303433616139623233663934363634306465663335-->
+?
+```text
+Wald:    0.90 ± 1.96 × √(0.90 × 0.10 / 20) = [0.769; 1.031]   → above 1
+Wilson:  center = (p̂ + z²/2n) / (1 + z²/n)
+         interval ≈ [0.699; 0.972]
+```
+Report **Wilson**. With few tasks or a rate near 0 or 1, the normal approximation produces impossible bounds and understates uncertainty; Wilson stays within [0, 1] and covers better. The honest summary is "probably between 70% and 97%", far less precise than "90%". It still assumes independent tasks drawn from the target population; repeated or grouped tasks need a clustered method.
+
+---
+
+Calculation: an eval scores 10 messages in each of 100 conversations, and the intra-conversation correlation of scores is 0.2. What is the effective sample size? <!--anki:3135363339366531353738333433323062376531316332313662346534316435-->
+?
+The **design effect** for clusters of size m with intra-cluster correlation ρ is:
+```text
+DEFF  = 1 + (m − 1) × ρ = 1 + 9 × 0.2 = 2.8
+n_eff = 1,000 / 2.8 ≈ 357 messages
+SE inflation = √2.8 ≈ 1.67
+```
+Treating the 1,000 messages as independent makes the interval about 40% too narrow. Report **clustered standard errors**, or aggregate by conversation, and enlarge the next eval with more conversations rather than more messages per conversation. Questions generated from one document or several samples of one prompt form clusters too.
+
+---
+
+Calculation: on the same 300 cases, model A is right and B wrong on 30 cases, and B is right and A wrong on 15. How does a McNemar test compare them? <!--anki:6132373363653661663465313464353761303863326263643232396430393063-->
+?
+Only **discordant pairs** carry information about the difference:
+```text
+χ² = (b − c)² / (b + c) = (30 − 15)² / 45 = 5.0 → p ≈ 0.025 (1 df)
+exact binomial, 15 or fewer of 45 for B → two-sided p ≈ 0.036
+```
+The 255 cases where both models agree, right or wrong, cancel out. Comparing two overall rates without pairing would add the noise of easy and hard cases. With few discordant pairs, prefer the exact version. Significance does not size the effect: A wins 15 more cases out of 300, i.e. 5 points; decide whether that matters.
+
+---
+
+What does CUPED do in an A/B test, and when does it help? <!--anki:6230363534626439346236323435663938653935383661353466353438353936-->
+?
+**CUPED** reduces variance by adjusting each unit's metric with a covariate measured **before** the experiment, such as the same user's satisfaction in the previous month:
+```text
+Y_adj = Y − θ × (X − mean(X)),   θ = cov(X, Y) / var(X)
+var(Y_adj) = var(Y) × (1 − ρ²)
+ρ = 0.6 → variance × 0.64 → about 36% fewer users for the same power
+```
+The estimate stays unbiased because the treatment cannot affect a pre-period covariate. It helps when the metric is persistent per user and brings nothing for new users without history. Never adjust with a covariate measured after exposure.
+
+---
+
+Calculation: five eval metrics give p-values 0.001, 0.012, 0.03, 0.04 and 0.2. At α = 0.05, which survive Bonferroni, Holm and Benjamini–Hochberg? <!--anki:3130383931373238333965333462313861623463646263613564346639353839-->
+?
+```text
+Bonferroni: p ≤ 0.05 / 5 = 0.01                          → 0.001 only
+Holm:  0.001 ≤ 0.0100 ✓; 0.012 ≤ 0.0125 ✓; 0.03 > 0.0167 ✗ → 2 metrics
+BH:    thresholds i/5 × 0.05 = 0.01, 0.02, 0.03, 0.04, 0.05
+       largest i with p(i) ≤ threshold: i = 4 (0.04 ≤ 0.04)  → 4 metrics
+```
+Bonferroni and Holm control the **family-wise error rate**, the risk of any false positive; Holm is never less powerful. Benjamini–Hochberg controls the **false discovery rate**, the expected share of false positives among discoveries, which suits exploratory screening. Choose the error to control before seeing the results.
+
+---
+
+Calculation: an eval has 200 questions. The variance of the true per-question success probabilities is 0.10, and the average within-question variance p(1 − p) is 0.12. What is the standard error of the mean score with 1 and with 4 samples per question? <!--anki:3533663535613635323062393433373061386635626132386333316133396434-->
+?
+```text
+SE = √[(Var(p_i) + E[p_i(1 − p_i)] / K) / n]
+K = 1: √[(0.10 + 0.12) / 200] = √0.00110 ≈ 0.033
+K = 4: √[(0.10 + 0.03) / 200] = √0.00065 ≈ 0.025
+K → ∞: √(0.10 / 200)                     ≈ 0.022
+```
+Extra samples per question shrink only the within-question term; the between-question term needs more questions. Here four samples cut the standard error by about a quarter, and no number of samples goes below 0.022. Resampling is worthwhile when generation is cheaper than writing new questions, but new questions also improve coverage.
+
+---
+
 ## Scenarios
 
 Scenario: the variant wins over the messages, but the experiment has been randomized by user. How do you check the result? <!--anki:3163653465626537633336373431626138343030376636393234326235336439-->
@@ -177,6 +256,11 @@ Scenario: among 40 prompts, only one progresses by two points on the historical 
 - [Microsoft Research — protocol, metrics and interference](https://www.microsoft.com/en-us/research/articles/patterns-of-trustworthy-experimentation-pre-experiment-stage/)
 - [Microsoft Research — independent unit and A/B test analysis](https://www.microsoft.com/en-us/research/publication/trustworthy-analysis-of-online-a-b-tests-pitfalls-challenges-and-solutions/)
 - [Microsoft Research — Experimentation and Causality](https://www.microsoft.com/en-us/research/publication/online-experimentation-at-microsoft/)
+- Supplement of 14 December 2026 — standard errors, clustered evals, paired tests and multiple comparisons:
+  - [Miller — Adding error bars to evals](https://arxiv.org/abs/2411.00640)
+  - [NIST — McNemar test for paired binary observations](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/mcnemar.htm)
+  - [Deng et al. — CUPED: improving sensitivity with pre-experiment data](https://doi.org/10.1145/2433396.2433413)
+  - [Benjamini & Hochberg — controlling the false discovery rate](https://doi.org/10.1111/j.2517-6161.1995.tb02031.x)
 
 ## Connections
 - [[94-evals-methodology|Evaluation methodology]] — moving from a score to a justified decision

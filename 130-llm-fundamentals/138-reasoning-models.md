@@ -1,7 +1,7 @@
 # Reasoning Models & Test-Time Compute — Flashcards
 Tags: #flashcards #ai-engineering #fundamentals #reasoning #llm
 Verified on: 25 September 2026 — This factsheet lists products, versions or regulatory texts that are evolving quickly.
-<!-- summary: Reasoning model or chain-of-thought per prompt, test-time compute, RLVR, budget reflection, billing, when not to use them, prompting, chain of thought fidelity, interleaved thinking, best-of-n, budget reasoning performance, budget and auditor, intermediate result. -->
+<!-- summary: Reasoning model or chain-of-thought per prompt, test-time compute, RLVR, budget reflection, billing, when not to use them, prompting, chain of thought fidelity, interleaved thinking, best-of-n, budget reasoning performance, budget and auditor, intermediate result, budget forcing, overthinking. -->
 
 
 What is a Reasoning Model? <!--anki:44457a7a766655556330-->
@@ -122,6 +122,24 @@ Measure separately the presence of a good solution in the batch and the quality 
 
 ---
 
+What is budget forcing in reasoning models? <!--anki:3435373461356564393966663463396561653732333739653465653961643730-->
+?
+**Budget forcing**, introduced with the s1 model, controls reasoning length at decode time without retraining:
+- **To cap** thinking: insert the end-of-thinking delimiter when the budget is reached, so the model must answer.
+- **To extend** it: suppress the delimiter and append "Wait", which often makes the model re-check its reasoning.
+
+On s1, a 32B model fine-tuned on 1,000 reasoning examples, extending thinking raised AIME 2024 accuracy from 50% to 57%. It draws a sequential test-time scaling curve, but gains saturate: forcing too many continuations eventually produces loops. Measure accuracy and cost at each budget on your tasks.
+
+---
+
+What is overthinking in reasoning models, and how do you detect it? <!--anki:6631613339656237636335393435666661316665353030383830656663396130-->
+?
+**Overthinking** is spending far more reasoning tokens than a task needs: re-verifying "2 + 3", exploring alternatives after a correct answer, or circling between hypotheses. It adds cost and latency without accuracy, and long hesitation can even replace a right answer with a wrong one.
+
+Detect it by plotting accuracy against reasoning tokens per task category, and by comparing where the first correct answer appears in the trace with where reasoning stops. Remedies include a lower reasoning effort for easy routes, routing simple requests to a non-reasoning model and asking for concise reasoning, each validated on quality.
+
+---
+
 ## Scenarios
 
 Scenario: your team spends all the traffic on a reasoning model "since it is better". The triple cost and users find the assistant slow. What do you propose? <!--anki:4c38422a7861506f2f53-->
@@ -151,6 +169,7 @@ Scenario: an auditor wants to use the thought chain displayed by the model as ju
 ## Sources
 
 - [DeepSeek-AI — DeepSeek-R1 (2025)](https://arxiv.org/abs/2501.12948)
+- Supplement of 14 December 2026 — controlling reasoning length: [Muennighoff et al. — s1 and budget forcing](https://arxiv.org/abs/2501.19393) · [Chen et al. — Overthinking of o1-like models](https://arxiv.org/abs/2412.21187).
 
 ## Connections
 - [[52-post-training-alignment|Post-training & Alignment]] — RL with verifiable rewards

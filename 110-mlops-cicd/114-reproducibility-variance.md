@@ -202,6 +202,15 @@ Publish distribution, selection rule and independent evaluation of the successfu
 
 ---
 
+Do not confuse: pass@k and maj@k in reasoning benchmarks? <!--anki:3162383466343732323039653437613339626662376562376662383732616239-->
+?
+- **pass@k**: a question counts as solved if **any** of k samples is correct. It needs an oracle to pick the right sample, so it measures the coverage of the model's attempts.
+- **maj@k** (or cons@k): the **most frequent final answer** among k samples is scored. It is deployable without an oracle, as self-consistency voting.
+
+With a 0.4 chance of a correct answer per sample, `pass@5 = 1 − 0.6⁵ ≈ 0.92`. maj@5 depends on how wrong answers are spread: scattered errors let the correct answer win the vote, while one dominant wrong answer makes it lose. Compare models at the same k and metric.
+
+---
+
 ## Scenarios
 
 Scenario: a customer contractually requires that "the same document always gives the same extraction". What do you commit to do, and what do you refuse to commit to? <!--anki:417a783d2b7d663c296b-->

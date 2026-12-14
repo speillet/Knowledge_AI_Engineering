@@ -1,6 +1,6 @@
 # KV cache & attention — Flashcards
 Tags: #flashcards #ai-engineering #inference #kv-cache #llm
-<!-- summary: cache role and size, KV cache, prefix caching and prompt caching, concurrency calculation on an H100, PagedAttention and continuous batching, KV cache in FP8, cost of long contexts, physical blocks and shared prefixes, fragmentation by blocks, residence time. -->
+<!-- summary: cache role and size, KV cache, prefix caching and prompt caching, concurrency calculation on an H100, PagedAttention and continuous batching, KV cache in FP8, cost of long contexts, physical blocks and shared prefixes, fragmentation by blocks, residence time, multi-head latent attention and its KV size. -->
 
 
 What is the KV cache? <!--anki:4b502378625b2b7e6f5e-->
@@ -147,6 +147,25 @@ Examine the coupling between generation, buffering and network. Block buffers, m
 
 ---
 
+What is multi-head latent attention (MLA), and why does it shrink the KV cache? <!--anki:6234643237396231636232333434643038646432393531363536643034633066-->
+?
+**MLA**, introduced with DeepSeek-V2, caches one **compressed latent vector** per token and layer instead of full per-head keys and values. Learned up-projections rebuild per-head keys and values from the latent; they can be merged into the query and output projections, so full K and V never need to be stored.
+
+A small separate key carries rotary position information, because RoPE cannot pass through the merged projections. The cache no longer grows with the number of heads, so a model can use many heads with a small cache. The formula `2 × layers × KV heads × head dim` does not apply: size the cache from the model's configuration.
+
+---
+
+Calculation: an MLA layer caches 512 latent plus 64 positional elements per token, while a GQA alternative caches 8 KV heads of dimension 128 for both K and V. Over 61 layers in BF16, what is the KV size per token of each? <!--anki:3037643062353437363433643466623561393262663139343565313431623830-->
+?
+```text
+MLA: (512 + 64) × 61 layers × 2 bytes   = 70,272 bytes  ≈ 68.6 KiB per token
+GQA: 2 × 8 × 128 × 61 layers × 2 bytes  = 249,856 bytes ≈ 244 KiB per token
+ratio ≈ 3.6×
+```
+At 32,000 tokens, that is about 2.1 GiB against 7.4 GiB per sequence. The comparison assumes the same number of layers and BF16 storage; published reductions sometimes also include KV quantization. The engine needs kernels that support MLA, or the saving stays theoretical.
+
+---
+
 ## Scenarios
 
 Scenario: your vLLM service holds 60 simultaneous queries with prompts from 2,000 tokens, but more than 8 when you switch to 32,000 tokens context. Why, and what do you do? <!--anki:793e766f644d6c763c68-->
@@ -179,6 +198,7 @@ Scenario: your team wants to activate the FP8 quantization of the KV cache to do
 - [vLLM — quantified KV cache](https://docs.vllm.ai/en/latest/features/quantization/quantized_kvcache/)
 
 - [vLLM — KV blocks and prefix cache](https://docs.vllm.ai/en/latest/design/prefix_caching/) — targeted deepening of the 12 November 2026; educational examples are built for this review.
+- Supplement of 14 December 2026 — latent KV compression: [DeepSeek-AI — DeepSeek-V2 and multi-head latent attention](https://arxiv.org/abs/2405.04434). The paper's 93.3% reduction compares with an older dense model and includes deployment choices; the card's calculation isolates the attention layout.
 
 ## Connections
 - [[62-inference-optimizations|Inference optimizations]] — prefill/decode, batching
